@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { getGameModule } from '../../../shared/game-rules';
 import type { BaseGameState, GameOptions, GameType, PlayerIndex, RoomErrorCode } from '../../../shared/types';
 
@@ -16,11 +17,37 @@ export function applyValidatedMove(gameType: GameType, state: BaseGameState, pla
 }
 
 export function createGame(gameType: GameType, options: GameOptions, starter: PlayerIndex): BaseGameState {
-  return getGameModule(gameType).create(options, starter);
+  // Cryptographically random seed for dice, shuffles and generated boards.
+  return getGameModule(gameType).create(options, starter, crypto.randomInt(1, 2 ** 31 - 1));
 }
 
 export function viewGame(gameType: GameType, state: BaseGameState, viewer: PlayerIndex | null): unknown {
-  return getGameModule(gameType).view(state, viewer);
+  const view = getGameModule(gameType).view(state, viewer) as Record<string, unknown>;
+  // Never expose the PRNG state: it would let a client predict upcoming cards and dice.
+  if (view && typeof view === 'object' && 'rng' in view) {
+    const { rng: _rng, ...rest } = view;
+    return rest;
+  }
+  return view;
+}
+
+export function isRealtime(gameType: GameType) {
+  return !!getGameModule(gameType).realtime;
+}
+
+/** Validate and store continuous controls for a real-time game. Returns false if rejected. */
+export function applyRealtimeInput(gameType: GameType, state: BaseGameState, player: PlayerIndex, raw: unknown): boolean {
+  const rt = getGameModule(gameType).realtime;
+  if (!rt || state.finished) return false;
+  const parsed = rt.inputSchema.safeParse(raw);
+  if (!parsed.success) return false;
+  rt.applyInput(state, player, parsed.data);
+  return true;
+}
+
+export function tickGame(gameType: GameType, state: BaseGameState, dtMs: number): boolean {
+  const rt = getGameModule(gameType).realtime;
+  return rt ? rt.tick(state, dtMs) : false;
 }
 
 export function summarizeGame(gameType: GameType, state: BaseGameState): string {

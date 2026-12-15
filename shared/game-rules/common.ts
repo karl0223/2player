@@ -9,14 +9,53 @@ export interface GameModule<S extends BaseGameState = BaseGameState, V = unknown
   type: GameType;
   /** Zod schema for a move payload. Unknown/extra fields are rejected. */
   moveSchema: z.ZodType<M>;
-  create(options: GameOptions, starter: PlayerIndex): S;
+  /** `seed` initialises the PRNG for games with chance (dice, cards, generated boards). */
+  create(options: GameOptions, starter: PlayerIndex, seed?: number): S;
   /** Pure: never mutates `state`. */
   applyMove(state: S, player: PlayerIndex, move: M): MoveResult<S>;
   /** Per-player projection that strips secret information. `null` viewer = public/spectator. */
   view(state: S, viewer: PlayerIndex | null): V;
   /** Short human-readable result text for match history, e.g. "5 – 3". */
   summary(state: S): string;
+
+  /* ---- Optional real-time support (arcade games and timers) ---- */
+  /** Present for games the server simulates continuously. */
+  realtime?: {
+    /** Continuous controls (joystick, paddle target…). */
+    inputSchema: z.ZodType<unknown>;
+    /** Store the latest controls for `player`. Mutates `state`. */
+    applyInput(state: S, player: PlayerIndex, input: unknown): void;
+    /** Advance the simulation by `dtMs`. Mutates `state`; returns true if clients should be sent a new frame. */
+    tick(state: S, dtMs: number): boolean;
+  };
 }
+
+/* ------------------------------ Seeded randomness ------------------------------ */
+
+/** mulberry32 step: advances `holder.rng` and returns a float in [0, 1). Deterministic and persistable. */
+export function rand(holder: { rng?: number }): number {
+  holder.rng = ((holder.rng ?? 1) + 0x6d2b79f5) | 0;
+  let t = holder.rng;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+export const randInt = (holder: { rng?: number }, n: number) => Math.floor(rand(holder) * n);
+
+/** Fisher–Yates shuffle (in place) using the seeded PRNG. */
+export function shuffle<T>(holder: { rng?: number }, arr: T[]): T[] {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = randInt(holder, i + 1);
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+export const defaultSeed = () => Math.floor(Math.random() * 2 ** 31);
+
+/** Pick a random element. */
+export const pick = <T>(holder: { rng?: number }, arr: readonly T[]): T => arr[randInt(holder, arr.length)];
 
 export const other = (p: PlayerIndex): PlayerIndex => (p === 0 ? 1 : 0);
 

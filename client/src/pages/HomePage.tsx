@@ -1,7 +1,8 @@
-import { ArrowRight, Clock, DoorOpen, Gamepad2, Link2, Play, ShieldCheck, Sparkles, Zap } from 'lucide-react';
+import { ArrowRight, Clock, DoorOpen, Gamepad2, Link2, Play, Radio, SearchX, ShieldCheck, Sparkles, Zap } from 'lucide-react';
 import { useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router';
-import { GAMES, GAME_META, PLAYER_NAME_MAX } from '@shared/constants';
+import { CATEGORIES, GAMES, GAME_META, gamesByCategory, PLAYER_NAME_MAX, type GameMeta } from '@shared/constants';
+import { GameFilterBar, useGameFilter } from '../components/GameFilter';
 import type { GameOptions, GameType, RoomSnapshot, SessionInfo } from '@shared/types';
 import { Button } from '../components/Button';
 import { GameIcon } from '../components/GameIcon';
@@ -131,41 +132,11 @@ export default function HomePage() {
   );
 
   const meta = selected ? GAME_META[selected] : null;
+  const filter = useGameFilter();
 
-  return (
-    <PageShell>
-      {/* Hero */}
-      <section className="pb-6 pt-6 text-center sm:pb-10 sm:pt-14">
-        <div className="chip mx-auto mb-4 animate-fade-up sm:mb-6">
-          <Sparkles className="size-3.5 text-fuchsia-300" /> 10 classic games · no sign-up
-        </div>
-        <h1 className="mx-auto max-w-3xl animate-fade-up font-display text-[2.6rem] font-bold leading-[1.02] tracking-tight sm:text-7xl">
-          Play Together, <span className="text-gradient">Anywhere.</span>
-        </h1>
-        <p className="mx-auto mt-3 max-w-xl animate-fade-up text-base text-slate-400 sm:mt-5 sm:text-lg">
-          Classic games. Real-time matches. One invitation link.
-        </p>
-        <div className="mt-5 hidden flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm text-slate-400 sm:flex">
-          <span className="flex items-center gap-1.5"><Zap className="size-4 text-amber-300" /> Instant real-time sync</span>
-          <span className="flex items-center gap-1.5"><Link2 className="size-4 text-sky-300" /> Share one link</span>
-          <span className="flex items-center gap-1.5"><ShieldCheck className="size-4 text-emerald-300" /> Cheat-proof server rules</span>
-        </div>
-      </section>
-
-      {/* Phone: name first */}
-      <div className="card mb-5 p-4 lg:hidden">{nameField(0)}</div>
-
-      <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
-        {/* Game grid */}
-        <section aria-labelledby="games-heading">
-          <div className="mb-3 flex items-end justify-between">
-            <h2 id="games-heading" className="font-display text-xl font-bold sm:text-2xl">
-              Choose a game
-            </h2>
-            <span className="text-sm text-slate-500">{GAMES.length} games</span>
-          </div>
-          <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-3">
-            {GAMES.map((g, i) => {
+  const renderTiles = (list: GameMeta[]) => (
+    <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-3">
+      {list.map((g, i) => {
               const active = selected === g.type;
               return (
                 <button
@@ -189,6 +160,11 @@ export default function HomePage() {
                       <h3 className="font-display text-[0.95rem] font-bold leading-tight sm:text-lg">{g.name}</h3>
                       <p className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500 sm:text-xs">
                         <Clock className="size-3" /> {g.duration}
+                        {g.realtime && (
+                          <span className="ml-1 inline-flex items-center gap-0.5 rounded-full bg-rose-500/15 px-1.5 text-[10px] font-semibold text-rose-300">
+                            <Radio className="size-2.5" /> LIVE
+                          </span>
+                        )}
                       </p>
                     </div>
                   </div>
@@ -206,6 +182,72 @@ export default function HomePage() {
               );
             })}
           </div>
+  );
+
+
+  return (
+    <PageShell>
+      {/* Hero */}
+      <section className="pb-6 pt-6 text-center sm:pb-10 sm:pt-14">
+        <div className="chip mx-auto mb-4 animate-fade-up sm:mb-6">
+          <Sparkles className="size-3.5 text-fuchsia-300" /> 40 two-player games · no sign-up
+        </div>
+        <h1 className="mx-auto max-w-3xl animate-fade-up font-display text-[2.6rem] font-bold leading-[1.02] tracking-tight sm:text-7xl">
+          Play Together, <span className="text-gradient">Anywhere.</span>
+        </h1>
+        <p className="mx-auto mt-3 max-w-xl animate-fade-up text-base text-slate-400 sm:mt-5 sm:text-lg">
+          Classic games. Real-time matches. One invitation link.
+        </p>
+        <div className="mt-5 hidden flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm text-slate-400 sm:flex">
+          <span className="flex items-center gap-1.5"><Zap className="size-4 text-amber-300" /> Instant real-time sync</span>
+          <span className="flex items-center gap-1.5"><Link2 className="size-4 text-sky-300" /> Share one link</span>
+          <span className="flex items-center gap-1.5"><ShieldCheck className="size-4 text-emerald-300" /> Cheat-proof server rules</span>
+        </div>
+      </section>
+
+      {/* Phone: name first */}
+      <div className="card mb-5 p-4 lg:hidden">{nameField(0)}</div>
+
+      <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
+        {/* Game grid */}
+        <section aria-labelledby="games-heading" className="min-w-0">
+          <div className="mb-3 flex items-end justify-between">
+            <h2 id="games-heading" className="font-display text-xl font-bold sm:text-2xl">
+              Choose a game
+            </h2>
+            <span className="text-sm text-slate-500">{filter.grouped ? `${GAMES.length} games` : `${filter.results.length} found`}</span>
+          </div>
+          <div className="sticky top-0 z-20 -mx-4 mb-4 bg-ink-900/85 px-4 py-2 backdrop-blur-xl sm:static sm:mx-0 sm:bg-transparent sm:px-0 sm:py-0 sm:backdrop-blur-none">
+            <GameFilterBar {...filter} />
+          </div>
+          {filter.grouped ? (
+            <div className="space-y-7">
+              {CATEGORIES.map((cat) => (
+                <section key={cat.id} aria-labelledby={`cat-${cat.id}`}>
+                  <div className="mb-2.5 flex items-baseline justify-between gap-3">
+                    <h3 id={`cat-${cat.id}`} className="font-display text-lg font-bold">
+                      {cat.name}
+                    </h3>
+                    <button onClick={() => filter.setCategory(cat.id)} className="shrink-0 text-xs text-violet-300 hover:text-white">
+                      {gamesByCategory(cat.id).length} games
+                    </button>
+                  </div>
+                  <p className="-mt-1.5 mb-3 text-xs text-slate-500">{cat.description}</p>
+                  {renderTiles(gamesByCategory(cat.id))}
+                </section>
+              ))}
+            </div>
+          ) : filter.results.length ? (
+            renderTiles(filter.results)
+          ) : (
+            <div className="glass py-12 text-center">
+              <SearchX className="mx-auto size-8 text-slate-500" />
+              <p className="mt-2 font-semibold">No games match “{filter.query}”</p>
+              <button onClick={() => { filter.setQuery(''); filter.setCategory('all'); }} className="mt-2 text-sm text-violet-300 hover:text-white">
+                Show all games
+              </button>
+            </div>
+          )}
 
           {/* Phone: join */}
           <div className="card mt-5 p-4 lg:hidden">{joinForm('-m')}</div>

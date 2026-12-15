@@ -25,7 +25,7 @@ function Segmented<T extends string | number>({ label, value, options, onChange,
 }
 
 export function GameOptionsPicker({ gameType, options, onChange, compact }: { gameType: GameType; options: GameOptions; onChange: (o: GameOptions) => void; compact?: boolean }) {
-  if (gameType === 'rock-paper-scissors') {
+  if (gameType === 'rock-paper-scissors' || gameType === 'rpsls') {
     return (
       <Segmented
         compact={compact}

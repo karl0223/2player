@@ -209,6 +209,20 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
       emitToRoom(room, room.status === 'playing' ? 'game_restarted' : 'room_updated');
     });
 
+    // Real-time controls: frequent, tiny, fire-and-forget. Own bucket so they never starve other events.
+    const inputBucket = new TokenBucket(80, 60);
+    socket.on('game_input', (payload: unknown) => {
+      if (!inputBucket.take()) return;
+      const parsed = schemas.input.safeParse(payload);
+      if (!parsed.success) return;
+      try {
+        const { room, index } = seat(parsed.data.roomCode);
+        rooms.input(room, index, parsed.data.input);
+      } catch {
+        /* ignore stale input */
+      }
+    });
+
     // Chat has its own, stricter limit on top of the general per-socket bucket: 5 messages, refilling 1 per 2s.
     const chatBucket = new TokenBucket(5, 0.5);
     on('send_chat', schemas.chat, ({ roomCode, text }) => {
@@ -259,7 +273,36 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
     socket.on('disconnect', () => detach());
   });
 
+  /* ---------------------------- Real-time loop ---------------------------- */
+  const TICK_MS = 33;
+  let last = Date.now();
+  const loop = setInterval(() => {
+    const now = Date.now();
+    const dt = now - last;
+    last = now;
+    for (const room of rooms.liveRooms()) {
+      try {
+        const { changed, finished } = rooms.tick(room, dt);
+        if (finished) {
+          emitToRoom(room, 'game_updated');
+          emitFinished(room);
+        } else if (changed) {
+          for (const p of room.players) {
+            if (!p) continue;
+            const game = rooms.liveView(room, p.index);
+            for (const id of p.socketIds) io.to(id).volatile.emit('game_tick', { code: room.code, matchNumber: room.matchNumber, game });
+          }
+        }
+      } catch (err) {
+        logger.error('Real-time tick failed', { room: room.code, err: String(err) });
+      }
+    }
+  }, TICK_MS);
+  loop.unref();
+  io.engine.on('close', () => clearInterval(loop));
+
   return {
+    stop: () => clearInterval(loop),
     /** Notify sockets in rooms that expired. */
     notifyClosed(roomsClosed: RoomRecord[], reason: string) {
       for (const room of roomsClosed) {

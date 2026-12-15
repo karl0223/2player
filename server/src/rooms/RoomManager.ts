@@ -11,7 +11,7 @@ import type {
 } from '../../../shared/types';
 import { other } from '../../../shared/game-rules/common';
 import type { RoomStore } from '../database/store';
-import { applyValidatedMove, createGame, summarizeGame, viewGame } from '../games/engine';
+import { applyRealtimeInput, applyValidatedMove, createGame, isRealtime, summarizeGame, tickGame, viewGame } from '../games/engine';
 import { generateRoomCode, generateSessionToken, hashToken, newId, tokenMatches } from '../services/tokens';
 import { logger } from '../utils/logger';
 import { normalizeOptions } from '../utils/validation';
@@ -44,6 +44,9 @@ export class RoomManager {
   private readonly rooms = new Map<string, RoomRecord>();
   private readonly chains = new Map<string, Promise<void>>();
   private readonly pendingSaves = new Set<string>();
+  /** Real-time rooms paused because a player is offline. */
+  private readonly paused = new Set<string>();
+  private readonly lastLivePersist = new Map<string, number>();
   private readonly store: RoomStore;
   private readonly secret: string;
   private readonly ttl: number;
@@ -251,6 +254,61 @@ export class RoomManager {
     }
     this.touch(room);
     return { turnChanged: before.turn !== room.game.turn, finished: finishedMatch };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Real-time games                                                     */
+  /* ------------------------------------------------------------------ */
+
+  /** Rooms whose current match is simulated continuously by the server. */
+  liveRooms(): RoomRecord[] {
+    return [...this.rooms.values()].filter((r) => r.status === 'playing' && r.game && !r.game.finished && isRealtime(r.gameType));
+  }
+
+  /** Just the per-player game view (cheap; used for real-time frames). */
+  liveView(room: RoomRecord, viewer: PlayerIndex): unknown {
+    return room.game ? viewGame(room.gameType, room.game, viewer) : null;
+  }
+
+  /** Store continuous controls (no version bump, no broadcast – the next tick carries the result). */
+  input(room: RoomRecord, index: PlayerIndex, input: unknown): boolean {
+    this.requirePlayer(room, index);
+    if (room.status !== 'playing' || !room.game) return false;
+    return applyRealtimeInput(room.gameType, room.game, index, input);
+  }
+
+  /**
+   * Advance a real-time match. Paused while either player is offline (a short countdown
+   * is shown when play resumes). Returns whether a frame should be sent and any finished match.
+   */
+  tick(room: RoomRecord, dtMs: number): { changed: boolean; finished: MatchRecord | null } {
+    const game = room.game;
+    if (!game || room.status !== 'playing' || game.finished) return { changed: false, finished: null };
+    const bothOnline = room.players.every((p) => p?.connected);
+    if (!bothOnline) {
+      this.paused.add(room.id);
+      return { changed: false, finished: null };
+    }
+    if (this.paused.delete(room.id)) {
+      const g = game as unknown as { countdownMs?: number; banner?: string | null };
+      if (typeof g.countdownMs === 'number') {
+        g.countdownMs = Math.max(g.countdownMs, 2000);
+        g.banner = 'Resuming…';
+      }
+    }
+    const changed = tickGame(room.gameType, game, dtMs);
+    if (game.finished) {
+      room.status = 'finished';
+      const finished = this.recordFinished(room);
+      this.touch(room);
+      return { changed: true, finished };
+    }
+    const now = Date.now();
+    if (now - (this.lastLivePersist.get(room.id) ?? 0) > 3000) {
+      this.lastLivePersist.set(room.id, now);
+      this.persist(room);
+    }
+    return { changed, finished: null };
   }
 
   /**

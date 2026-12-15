@@ -37,6 +37,7 @@ export const schemas = {
   roomOnly: z.object({ roomCode: roomCodeSchema }).strict(),
   changeGame: z.object({ roomCode: roomCodeSchema, gameType: gameTypeSchema, options: optionsSchema }).strict(),
   rename: z.object({ roomCode: roomCodeSchema, name: nameSchema }).strict(),
+  input: z.object({ roomCode: roomCodeSchema, input: z.unknown() }).strict(),
   chat: z
     .object({
       roomCode: roomCodeSchema,
@@ -51,7 +52,7 @@ export const schemas = {
 
 /** Keep only allowed option keys for a given game. */
 export function normalizeOptions(gameType: string, options: { bestOf?: 3 | 5 | 10; size?: 'small' | 'medium' | 'large' }) {
-  if (gameType === 'rock-paper-scissors') return { bestOf: options.bestOf ?? 3 };
+  if (gameType === 'rock-paper-scissors' || gameType === 'rpsls') return { bestOf: options.bestOf ?? 3 };
   if (gameType === 'dots-and-boxes' || gameType === 'sos') return { size: options.size ?? 'medium' };
   return {};
 }

@@ -1,9 +1,22 @@
-import { Eye, Gamepad2, House, LogOut, RotateCcw, Trophy } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { CircleHelp, Eye, Gamepad2, House, LogOut, RotateCcw, Trophy } from 'lucide-react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { GAME_META, PLAYER_COLORS } from '@shared/constants';
 import type { BaseGameState, PlayerIndex, RoomSnapshot } from '@shared/types';
-import type { BattleshipView, MastermindView, RpsView } from '@shared/game-rules';
+import type {
+  ArcadeState,
+  BattleshipView,
+  BlackjackView,
+  CodebreakerView,
+  Duel2048State,
+  MastermindView,
+  NumberBattleView,
+  RpslsView,
+  RpsView,
+  SudokuView,
+  TruthOrDareState,
+  WarView,
+} from '@shared/game-rules';
 import { Button } from '../../components/Button';
 import { ChatCard, ChatFab } from '../../components/ChatPanel';
 import { GameIcon } from '../../components/GameIcon';
@@ -19,7 +32,12 @@ import { cn } from '../../utils/cn';
 import type { RoomActions } from './types';
 import { PLAYER_NAME_MAX } from '@shared/constants';
 
-const SCORING_GAMES = new Set(['dots-and-boxes', 'sos', 'battleship', 'rock-paper-scissors']);
+/** Games whose in-match score is meaningful (otherwise the badges show wins in this room). */
+const SCORING_GAMES = new Set([
+  'dots-and-boxes', 'sos', 'battleship', 'rock-paper-scissors', 'reversi', 'checkers', 'chinese-checkers', 'nine-mens-morris', 'mancala',
+  'dots-race', 'hangman', 'ultimate-tic-tac-toe', 'memory-match', 'make-24', 'word-search', 'sudoku-race', 'duel-2048', 'number-battle',
+  'war', 'blackjack', 'truth-or-dare', 'rpsls', 'pong', 'air-hockey', 'snake-duel', 'tank-battle', 'battle-arena', 'brick-breaker', 'racing',
+]);
 
 function statusLine(snapshot: RoomSnapshot, names: [string, string]): { text: string; mine: boolean } {
   const g = snapshot.game as BaseGameState;
@@ -32,16 +50,48 @@ function statusLine(snapshot: RoomSnapshot, names: [string, string]): { text: st
       if (v.phase === 'placement') return v.boards[me].placed ? { text: `Waiting for ${opp} to deploy…`, mine: false } : { text: 'Deploy your fleet', mine: true };
       break;
     }
-    case 'rock-paper-scissors': {
-      const v = snapshot.game as RpsView;
+    case 'rock-paper-scissors':
+    case 'rpsls': {
+      const v = snapshot.game as RpsView | RpslsView;
       return v.chosen[me] ? { text: `Locked in – waiting for ${opp}…`, mine: false } : { text: 'Make your pick!', mine: true };
     }
+    case 'codebreaker': {
+      const v = snapshot.game as CodebreakerView;
+      if (v.phase === 'setting') return v.ready[me] ? { text: `Waiting for ${opp} to set a code…`, mine: false } : { text: 'Set your secret code', mine: true };
+      break;
+    }
+    case 'number-battle': {
+      const v = snapshot.game as NumberBattleView;
+      return v.bidPlaced[me] ? { text: `Waiting for ${opp}…`, mine: false } : { text: 'Play a card!', mine: true };
+    }
+    case 'war': {
+      const v = snapshot.game as WarView;
+      return v.ready[me] ? { text: `Waiting for ${opp} to flip…`, mine: false } : { text: 'Flip your card!', mine: true };
+    }
+    case 'blackjack': {
+      const v = snapshot.game as BlackjackView;
+      return v.status[me] === 'playing' ? { text: 'Hit or stand?', mine: true } : { text: `Waiting for ${opp}…`, mine: false };
+    }
+    case 'truth-or-dare': {
+      const v = snapshot.game as TruthOrDareState;
+      if (v.phase === 'perform') return v.performer === me ? { text: 'Do your challenge!', mine: true } : { text: 'Judge the challenge', mine: true };
+      break;
+    }
+    case 'sudoku-race':
+      return { text: `Race! ${(snapshot.game as SudokuView).toFill - (snapshot.game as SudokuView).progress[me]} cells to go`, mine: true };
+    case 'duel-2048':
+      return { text: (snapshot.game as Duel2048State).stuck[me] ? 'Board full – score locked' : 'Swipe to merge!', mine: true };
+    case 'make-24':
+      return { text: 'Race to make 24!', mine: true };
+    case 'word-search':
+      return { text: 'Race to find the words!', mine: true };
     case 'mastermind': {
       const v = snapshot.game as MastermindView;
       if (v.phase === 'setting') return v.codemaker === me ? { text: 'Create your secret code', mine: true } : { text: `${opp} is hiding a secret code…`, mine: false };
       return v.codebreaker === me ? { text: 'Crack the code!', mine: true } : { text: `${opp} is guessing…`, mine: false };
     }
   }
+  if ((snapshot.game as ArcadeState).countdownMs !== undefined && g.turn === null) return { text: 'Live match – go!', mine: true };
   if (g.turn === me) return { text: 'Your turn', mine: true };
   if (g.turn !== null) return { text: `${names[g.turn]}’s turn`, mine: false };
   return { text: 'Playing', mine: false };
@@ -63,6 +113,7 @@ export function GameScreen({ snapshot, actions }: { snapshot: RoomSnapshot; acti
   const [renaming, setRenaming] = useState(false);
   const [newName, setNewName] = useState(names[me]);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [howTo, setHowTo] = useState(false);
 
   // Show results again whenever a new match finishes.
   useEffect(() => setResultsHidden(false), [snapshot.matchNumber, finished]);
@@ -103,6 +154,11 @@ export function GameScreen({ snapshot, actions }: { snapshot: RoomSnapshot; acti
             </div>
           </div>
           <div className="flex items-center gap-2">
+            {meta.realtime && (
+              <div className="lg:hidden">
+                <ChatFab messages={snapshot.chat} me={me} onSend={actions.sendChat} disabled={!connected} opponentName={names[opp]} placement="header" />
+              </div>
+            )}
             <SoundToggle />
             <Button variant="danger" size="sm" className="h-10" onClick={() => setConfirmLeave(true)} icon={<LogOut className="size-4" />}>
               <span className="hidden sm:inline">Leave</span>
@@ -153,13 +209,18 @@ export function GameScreen({ snapshot, actions }: { snapshot: RoomSnapshot; acti
             )}
             {status.text}
           </div>
+          <button onClick={() => setHowTo(true)} className="mx-auto mt-1.5 flex items-center gap-1 text-xs text-slate-400 hover:text-white">
+            <CircleHelp className="size-3.5" /> How to play
+          </button>
           {opponentOffline && !game.finished && (
             <p className="mt-2 text-center text-xs text-amber-300/80">{names[opp]} is offline. Their seat is saved – the match continues when they reconnect.</p>
           )}
 
           {/* Board */}
           <div className="mt-3 sm:mt-4">
-            <Board view={snapshot.game} me={me} names={names} canAct={canAct} onMove={actions.move} />
+            <Suspense fallback={<div className="grid min-h-60 place-items-center text-sm text-slate-500">Loading board…</div>}>
+              <Board view={snapshot.game} me={me} names={names} canAct={canAct} onMove={actions.move} onInput={actions.input} />
+            </Suspense>
           </div>
         </section>
 
@@ -202,9 +263,11 @@ export function GameScreen({ snapshot, actions }: { snapshot: RoomSnapshot; acti
           />
           <MatchHistory history={snapshot.history} />
         </aside>
-        <div className="lg:hidden">
-          <ChatFab messages={snapshot.chat} me={me} onSend={actions.sendChat} disabled={!connected} opponentName={names[opp]} />
-        </div>
+        {!meta.realtime && (
+          <div className="lg:hidden">
+            <ChatFab messages={snapshot.chat} me={me} onSend={actions.sendChat} disabled={!connected} opponentName={names[opp]} />
+          </div>
+        )}
       </main>
 
       {/* Results */}
@@ -290,6 +353,13 @@ export function GameScreen({ snapshot, actions }: { snapshot: RoomSnapshot; acti
             Leave
           </Button>
         </div>
+      </Modal>
+
+      <Modal open={howTo} onClose={() => setHowTo(false)} title={`How to play ${meta.name}`}>
+        <p className="text-sm leading-relaxed text-slate-300">{meta.howTo ?? meta.description}</p>
+        <Button className="mt-5 w-full" onClick={() => setHowTo(false)}>
+          Got it
+        </Button>
       </Modal>
 
       <Modal open={renaming} onClose={() => setRenaming(false)} title="Change your display name">

@@ -1,9 +1,16 @@
-import { BrainCircuit, Circle, CircleDot, Gem, Grid3x3, Hash, Scissors, Ship, Type, Volleyball, type LucideIcon } from 'lucide-react';
+import {
+  Bean, Binary, BrainCircuit, BrickWall, Calculator, CarFront, Circle, CircleDot, Club, Copy, Crown, Dices, Disc3, Footprints, Gem, Grid2x2, Grid3x3, Hand, Hash,
+  KeyRound, Layers, PartyPopper, RectangleHorizontal, ScanFace, Scissors, Search, Ship, Spade, Spline, SquareDot, Star, Swords, Target, Type, Volleyball, Worm,
+  type LucideIcon,
+} from 'lucide-react';
 import { GAME_META } from '@shared/constants';
 import type { GameType } from '@shared/types';
 import { cn } from '../utils/cn';
 
-const ICONS: Record<string, LucideIcon> = { BrainCircuit, Circle, CircleDot, Gem, Grid3x3, Hash, Scissors, Ship, Type, Volleyball };
+const ICONS: Record<string, LucideIcon> = {
+  Bean, Binary, BrainCircuit, BrickWall, Calculator, CarFront, Circle, CircleDot, Club, Copy, Crown, Dices, Disc3, Footprints, Gem, Grid2x2, Grid3x3, Hand, Hash,
+  KeyRound, Layers, PartyPopper, RectangleHorizontal, ScanFace, Scissors, Search, Ship, Spade, Spline, SquareDot, Star, Swords, Target, Type, Volleyball, Worm,
+};
 
 export function GameIcon({ type, className, size = 'md' }: { type: GameType; className?: string; size?: 'sm' | 'md' | 'lg' }) {
   const meta = GAME_META[type];

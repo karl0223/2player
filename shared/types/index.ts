@@ -11,6 +11,41 @@ export const GAME_TYPES = [
   'battleship',
   'rock-paper-scissors',
   'mastermind',
+  // Strategy & board
+  'reversi',
+  'checkers',
+  'chinese-checkers',
+  'nine-mens-morris',
+  'backgammon',
+  'mini-shogi',
+  'mancala',
+  // Casual & quick
+  'dots-race',
+  'hangman',
+  'ultimate-tic-tac-toe',
+  'who-is-it',
+  'codebreaker',
+  'memory-match',
+  // Arcade & action (real-time)
+  'pong',
+  'air-hockey',
+  'snake-duel',
+  'tank-battle',
+  'battle-arena',
+  'brick-breaker',
+  'racing',
+  // Puzzle & math
+  'make-24',
+  'word-search',
+  'sudoku-race',
+  'duel-2048',
+  'number-battle',
+  // Classic & party
+  'color-clash',
+  'war',
+  'blackjack',
+  'truth-or-dare',
+  'rpsls',
 ] as const;
 
 export type GameType = (typeof GAME_TYPES)[number];
@@ -31,6 +66,8 @@ export interface BaseGameState {
   moveCount: number;
   /** Who started this match (alternates between matches). */
   starter: PlayerIndex;
+  /** Seeded PRNG state for games with chance. Stripped from every client view. */
+  rng?: number;
 }
 
 export type MoveResult<S> = { ok: true; state: S } | { ok: false; error: string };
@@ -147,6 +184,8 @@ export interface ClientToServerEvents {
   leave_room: (payload: { roomCode: string }, ack?: Ack<null>) => void;
   request_game_state: (payload: { roomCode: string }, ack?: Ack<RoomSnapshot>) => void;
   send_chat: (payload: { roomCode: string; text: string }, ack?: Ack<ChatMessage>) => void;
+  /** Continuous controls for real-time games (fire-and-forget). */
+  game_input: (payload: { roomCode: string; input: unknown }) => void;
 }
 
 export interface ServerToClientEvents {
@@ -162,6 +201,8 @@ export interface ServerToClientEvents {
   game_finished: (payload: { winner: PlayerIndex | null; draw: boolean; snapshot: RoomSnapshot }) => void;
   game_restarted: (snapshot: RoomSnapshot) => void;
   room_closed: (payload: { reason: string }) => void;
+  /** High-frequency state for real-time (arcade) games. */
+  game_tick: (payload: { code: string; matchNumber: number; game: unknown }) => void;
   chat_message: (message: ChatMessage) => void;
   room_error: (error: RoomError) => void;
 }

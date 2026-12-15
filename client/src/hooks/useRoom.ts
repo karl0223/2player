@@ -7,6 +7,7 @@ import { useToast } from '../contexts/ToastContext';
 import { fetchRoomInfo } from '../services/api';
 import { clearSession, getSession, saveName, saveSession } from '../services/session';
 import { errorMessage, request, SocketRequestError } from '../services/socket';
+import { liveGame } from '../games/live';
 
 export type RoomPhase = 'loading' | 'not-found' | 'full' | 'closed' | 'name-entry' | 'joining' | 'in-room' | 'error';
 
@@ -40,6 +41,7 @@ export function useRoom(code: string) {
       if (current && snap.matchNumber === current.matchNumber && snap.version < current.version) return;
       snapRef.current = snap;
       setSnapshot(snap);
+      liveGame.set(snap.game);
     },
     [code],
   );
@@ -163,6 +165,24 @@ export function useRoom(code: string) {
       setPhase('closed');
     };
     const onError = (e: { message: string }) => toast(e.message, 'error');
+    // Real-time frames: arcade boards read them straight from the live store at 60 fps;
+    // React state is only refreshed a few times a second (scores, timers, banners).
+    let lastCommit = 0;
+    const onTick = (t: { code: string; matchNumber: number; game: unknown }) => {
+      const current = snapRef.current;
+      if (t.code !== code || !current || t.matchNumber !== current.matchNumber || current.status !== 'playing') return;
+      liveGame.set(t.game);
+      const prev = current.game as { scores?: number[]; banner?: string | null } | null;
+      const next = t.game as { scores?: number[]; banner?: string | null };
+      const important = JSON.stringify(prev?.scores) !== JSON.stringify(next.scores) || prev?.banner !== next.banner;
+      const now = performance.now();
+      if (important || now - lastCommit > 400) {
+        lastCommit = now;
+        const snap = { ...current, game: t.game };
+        snapRef.current = snap;
+        setSnapshot(snap);
+      }
+    };
     const onChat = (message: ChatMessage) => {
       const current = snapRef.current;
       if (!current || current.chat.some((m) => m.id === message.id)) return;
@@ -185,7 +205,9 @@ export function useRoom(code: string) {
     socket.on('room_closed', onClosed);
     socket.on('room_error', onError);
     socket.on('chat_message', onChat);
+    socket.on('game_tick', onTick);
     return () => {
+      socket.off('game_tick', onTick);
       socket.off('chat_message', onChat);
       socket.off('room_joined', onSnap);
       socket.off('room_created', onSnap);
@@ -242,6 +264,10 @@ export function useRoom(code: string) {
     },
     restart: () => run('restart_game', { roomCode: code }),
     changeGame: (gameType: GameType, options: GameOptions) => run('change_game', { roomCode: code, gameType, options }),
+    /** Continuous controls for real-time games (fire-and-forget, may be dropped). */
+    input: (input: unknown) => {
+      socket.volatile.emit('game_input', { roomCode: code, input });
+    },
     sendChat: (text: string) => run<ChatMessage>('send_chat', { roomCode: code, text }),
     rename: (name: string) => {
       saveName(name);

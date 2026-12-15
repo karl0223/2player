@@ -36,6 +36,7 @@ export async function createServer(config: Config, store: RoomStore) {
 
   async function close() {
     clearInterval(cleanupTimer);
+    sockets.stop();
     io.emit('room_error', { code: 'SERVER_ERROR', message: 'Server is restarting – you will reconnect automatically.' });
     await new Promise<void>((resolve) => io.close(() => resolve()));
     await rooms.shutdown();

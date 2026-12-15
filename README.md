@@ -1,14 +1,15 @@
 # DuoPlay – Play Together, Anywhere
 
-DuoPlay is a real-time online arcade for two players. Pick one of 10 classic games and create a private room. Then send the invitation link to a friend anywhere in the world. No accounts are needed.
+DuoPlay is a real-time online arcade for two players. Pick one of 40 games and create a private room. Then send the invitation link to a friend anywhere in the world. No accounts are needed.
 
 ```
 https://your-app.onrender.com/room/X7K92P
 ```
 
-- **10 multiplayer games**: Tic-Tac-Toe, Dots and Boxes, SOS, Connect 4, Gomoku, Nim, Paper Soccer, Battleship, Rock Paper Scissors (best of 3/5/10) and Mastermind
+- **40 multiplayer games in 5 categories**: Strategy & Board, Casual & Quick, Arcade & Action (real-time), Puzzle & Math, and Classic & Party. The home page groups the games by category and has category filters and search.
+- **Real-time arcade games**: Pong, Air Hockey, Snake Duel, Tank Battle, Mini Battle Arena, Brick Breaker Duel and Mini Racing Duel are simulated on the server about 30 times a second. Players send only their controls (joystick, buttons, swipes or keyboard).
 - **Server-authoritative**: the server checks every move, controls the turns and decides the winner. Clients only send what they intend to do.
-- **Private information stays private**: Battleship fleets, Mastermind codes and Rock Paper Scissors picks never reach the opposing player.
+- **Private information stays private**: hidden boards, hands, codes and sealed picks never reach the opposing player. This covers Battleship, Mastermind, Codebreaker, Who Is It?, Color Clash, Blackjack, Sudoku Race, Number Battle, both Rock Paper Scissors games, and the server's dice and shuffle state.
 - **Guest identities with reconnection**: you can refresh the page, close the tab or lose Wi-Fi, and you rejoin the same seat in the same match.
 - **Persistent**: rooms, players, match state and history are stored in PostgreSQL, so matches survive a server restart.
 - **In-room chat**: text chat with quick replies (on desktop it sits next to the board; on phones it opens from a floating button with an unread badge). History is kept with the room and returns after a reconnect.
@@ -37,7 +38,8 @@ duoplay/
 │   └── src/
 │       ├── components/     Buttons, badges, modals, invite panel…
 │       ├── contexts/       Socket, sound (WebAudio), toasts
-│       ├── games/          One board component per game (UI only)
+│       ├── games/          One board component per game (UI only, loaded on demand)
+│       │   └── arcade/     Canvas renderer, joystick and touch controls for real-time games
 │       ├── hooks/          useRoom – join/resume/sync/actions
 │       ├── pages/          Home, Room (name entry, waiting room, game screen)
 │       ├── services/       socket.io client, REST, session token storage
@@ -55,7 +57,7 @@ duoplay/
 │   └── index.ts            Entry point, graceful shutdown
 ├── shared/
 │   ├── types/              Shared TypeScript types & socket event contracts
-│   ├── game-rules/         Pure rule modules – one per game
+│   ├── game-rules/         Pure rule modules – one per game (+ optional real-time tick)
 │   └── constants/          Game catalogue, limits, colours
 ├── prisma/
 │   ├── schema.prisma
@@ -236,11 +238,29 @@ Player 2 ─┘    same origin          │  ├─ zod validation           │
 6. **Rematch, change game and leave**: the host can restart or switch games at any time. Player 2 can ask for a rematch after a match. If Player 2 leaves during a match, they forfeit and their seat opens up. If the host leaves, the room closes.
 7. **Expiry**: rooms with no activity for `ROOM_TTL_HOURS` are removed from memory and the database by a cleanup job.
 
+### Real-time games
+
+Arcade modules add an optional `realtime` block to the same game interface:
+
+```ts
+realtime: {
+  inputSchema: ZodSchema;                        // e.g. { mx, my, fire } or { x }
+  applyInput(state, player, input): void;        // store the player's latest controls
+  tick(state, dtMs): boolean;                    // advance the physics; true = send a frame
+}
+```
+
+- **Loop:** the server runs a 30 Hz loop for every live match and sends each player a `game_tick` frame.
+- **Controls:** clients send their controls with `game_input`. These messages are tiny, may be dropped without harm, and have their own rate limit.
+- **Disconnects:** if either player goes offline, the match pauses. A short countdown runs when it resumes.
+- **Saving:** live matches are saved to the database every few seconds.
+- **Chance:** games with dice, decks or generated boards use a seeded random generator that is part of the saved game state. It never appears in what clients receive, so nobody can predict the next card or roll.
+
 ### Socket events
 
 | Client → server | Server → client |
 |-----------------|-----------------|
-| `create_room`, `join_room`, `player_ready`, `make_move`, `restart_game`, `change_game`, `rename`, `send_chat`, `leave_room`, `request_game_state` | `room_created`, `room_joined`, `room_updated`, `player_connected`, `player_disconnected`, `player_left`, `game_started`, `game_updated`, `turn_changed`, `game_finished`, `game_restarted`, `chat_message`, `room_closed`, `room_error` |
+| `create_room`, `join_room`, `player_ready`, `make_move`, `game_input`, `restart_game`, `change_game`, `rename`, `send_chat`, `leave_room`, `request_game_state` | `room_created`, `room_joined`, `room_updated`, `player_connected`, `player_disconnected`, `player_left`, `game_started`, `game_updated`, `turn_changed`, `game_finished`, `game_tick`, `game_restarted`, `chat_message`, `room_closed`, `room_error` |
 
 Every client event answers through an acknowledgement callback: `{ ok: true, data }` or `{ ok: false, error: { code, message } }`.
 
@@ -272,6 +292,31 @@ Every client event answers through an acknowledgement callback: `{ ok: true, dat
 | **Battleship** | Private 10×10 grids with a classic fleet (5, 4, 3, 3, 2). Place ships by hand or at random. Shows hits, misses and sinks. You win when the whole enemy fleet is sunk. Enemy ships are shown only when they sink or at game end. |
 | **Rock Paper Scissors** | Picks are made at the same time and hidden until both players have chosen. Best of 3, 5 or 10, where the first to win a majority takes the match. Draw rounds don't count. |
 | **Mastermind** | 6 colours, a 4-peg code and 10 attempts, with exact and partial feedback. The codemaker's secret is hidden from the codebreaker. Roles swap every rematch. |
+| **Reversi** | Standard 8×8 Othello. A player with no legal move is skipped. The game ends when neither player can move, and the most discs wins. |
+| **Checkers** | American rules. Captures are mandatory, multi-jumps continue, and pieces are crowned on the far row. A player with no legal moves loses. 80 moves without progress is a draw. |
+| **Chinese Checkers** | Two players on the full 121-hole star. Marbles step to the next hole or chain hops. You win by filling the opposite triangle, and a blocking rule stops a rival from spoiling it. |
+| **Nine Men's Morris** | Place, move and fly phases. A mill removes an enemy piece, and pieces in mills are protected. A player with fewer than 3 pieces or no moves loses. |
+| **Backgammon** | Full movement rules: the bar, hitting, bearing off, and using as many dice as possible (the larger die if only one can be played). Wins can be gammons and backgammons. |
+| **Mini Shogi** | 5×5 Gogo shogi with promotions and drops. Two unpromoted pawns can't share a file, and a pawn can't be dropped to give checkmate. Moves that leave your king in check aren't allowed. Checkmate wins. |
+| **Mancala** | Kalah with 6 pits and 4 seeds each. Ending in your store gives an extra turn, and ending in an empty pit on your side captures. |
+| **Dots Race** | Players roll a die and race along a 40-dot trail with boosts and slides. Landing on your rival bumps them back 3, and a 6 rolls again. You must land exactly on 40. |
+| **Hangman Duel** | Players take turns guessing letters. Each hit scores a point and keeps your turn, and finishing or solving the word earns a bonus. Three words, and the secret word is hidden from both players. |
+| **Ultimate Tic-Tac-Toe** | Classic rules: where you play sends your rival to that board, and three claimed boards in a row wins. |
+| **Who Is It?** | 24 drawn characters. The server answers every question truthfully and flips characters down automatically. A wrong guess loses. |
+| **Codebreaker Duel** | Bulls and cows with 4 different digits. Both codes are secret. The second player gets one more turn to equalise. |
+| **Memory Match Duel** | 12 pairs. A match scores and gives another go. Face-down cards are never sent to either player. |
+| **Pong, Air Hockey, Brick Breaker** | Real-time paddle games played vertically, with your side always at the bottom. Drag or use the arrow keys. |
+| **Snake Duel, Tank Battle, Mini Battle Arena, Mini Racing Duel** | Real-time arena games with swipe and D-pad, a joystick with buttons, or WASD/arrows and Space. |
+| **Make 24** | Exact fraction arithmetic and a safe expression parser. Every deal is guaranteed to have a solution. First to 5. |
+| **Word Search Duel** | A 10×10 grid with 8 themed words placed in any direction. Players race to claim them. |
+| **Sudoku Race** | Generated puzzles with exactly one solution. Each player's grid is private, and 3 mistakes knock you out. |
+| **2048 Duel** | Both players start from the same position, with a 3-minute server-side timer. Reaching 2048 wins instantly. |
+| **Number Battle** | A secret-bid card game (GOPS-style) with prizes 1–9. Tied rounds carry the prize forward. |
+| **Color Clash** | A 108-card UNO-style deck. Skip and Reverse give you another turn, and +2 and +4 make your rival draw. Wild +4 is only allowed when you have no card of the current colour. |
+| **War** | Both players flip together. Ties trigger war, and the player with more cards after 40 battles wins. |
+| **Blackjack Duel** | Head-to-head 21. Your first card is hidden from your rival, and a natural blackjack beats 21. First to 3. |
+| **Truth or Dare Duel** | Family-friendly prompts. The opponent judges whether you completed the challenge. First to 5. |
+| **Rock Paper Scissors Lizard Spock** | All 10 winning combinations, with sealed picks. Best of 3, 5 or 10. |
 
 The starting player alternates every match.
 
@@ -283,9 +328,10 @@ The starting player alternates every match.
 npm test
 ```
 
-78 tests in 12 suites:
+188 tests in 16 suites:
 
-- **`tests/games/*.test.ts`**: each of the 10 games is tested on its own for wins, draws, invalid moves, turn order and immutability. Hidden-information views are tested for Battleship, Mastermind and Rock Paper Scissors.
+- **`tests/games/*.test.ts`**: every game's rules are tested on their own for wins, draws, invalid moves, turn order and hidden information. Arcade games are tested by running their simulations with scripted controls.
+- **`tests/expansion.test.ts`**: checks that the catalogue has 40 games, starts a match of every game over a real socket and confirms the random-number state is never sent, and tests real-time frames, controls, outsider input and pausing on disconnect. Hidden-information views are tested for Battleship, Mastermind and Rock Paper Scissors.
 - **`tests/roomManager.test.ts`**: room creation, unique codes, joining, capacity, token authentication, reconnection, turn validation, stale and duplicate moves, history, rematches, host-only actions, forfeits, expiry, restoring after a restart, and per-viewer snapshots.
 - **`tests/socket.test.ts`**: a real server with Socket.IO clients. Covers the HTTP API, security headers, create and join, input validation and sanitising, full rooms, impersonation attempts, synchronised state, double-click moves, simultaneous RPS picks, secret privacy across every payload, disconnects and token reconnection, restart and change-game permissions, host leave, rate limiting, and chat (delivery, text cleanup, outsiders blocked, spam limits, history after reconnecting, and chat never invalidating a move).
 
