@@ -1,0 +1,311 @@
+import { Eye, Gamepad2, House, LogOut, RotateCcw, Trophy } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router';
+import { GAME_META, PLAYER_COLORS } from '@shared/constants';
+import type { BaseGameState, PlayerIndex, RoomSnapshot } from '@shared/types';
+import type { BattleshipView, MastermindView, RpsView } from '@shared/game-rules';
+import { Button } from '../../components/Button';
+import { ChatCard, ChatFab } from '../../components/ChatPanel';
+import { GameIcon } from '../../components/GameIcon';
+import { GamePickerModal } from '../../components/GamePickerModal';
+import { MatchHistory } from '../../components/MatchHistory';
+import { Modal } from '../../components/Modal';
+import { Avatar, PlayerBadge } from '../../components/PlayerBadge';
+import { SoundToggle } from '../../components/SoundToggle';
+import { Logo } from '../../components/Logo';
+import { useSocket } from '../../contexts/SocketContext';
+import { GAME_BOARDS } from '../../games';
+import { cn } from '../../utils/cn';
+import type { RoomActions } from './types';
+import { PLAYER_NAME_MAX } from '@shared/constants';
+
+const SCORING_GAMES = new Set(['dots-and-boxes', 'sos', 'battleship', 'rock-paper-scissors']);
+
+function statusLine(snapshot: RoomSnapshot, names: [string, string]): { text: string; mine: boolean } {
+  const g = snapshot.game as BaseGameState;
+  const me = snapshot.you as PlayerIndex;
+  const opp = names[me === 0 ? 1 : 0];
+  if (g.finished) return { text: g.draw ? 'It’s a draw!' : g.winner === me ? 'You won!' : `${names[g.winner!]} won`, mine: false };
+  switch (snapshot.gameType) {
+    case 'battleship': {
+      const v = snapshot.game as BattleshipView;
+      if (v.phase === 'placement') return v.boards[me].placed ? { text: `Waiting for ${opp} to deploy…`, mine: false } : { text: 'Deploy your fleet', mine: true };
+      break;
+    }
+    case 'rock-paper-scissors': {
+      const v = snapshot.game as RpsView;
+      return v.chosen[me] ? { text: `Locked in – waiting for ${opp}…`, mine: false } : { text: 'Make your pick!', mine: true };
+    }
+    case 'mastermind': {
+      const v = snapshot.game as MastermindView;
+      if (v.phase === 'setting') return v.codemaker === me ? { text: 'Create your secret code', mine: true } : { text: `${opp} is hiding a secret code…`, mine: false };
+      return v.codebreaker === me ? { text: 'Crack the code!', mine: true } : { text: `${opp} is guessing…`, mine: false };
+    }
+  }
+  if (g.turn === me) return { text: 'Your turn', mine: true };
+  if (g.turn !== null) return { text: `${names[g.turn]}’s turn`, mine: false };
+  return { text: 'Playing', mine: false };
+}
+
+export function GameScreen({ snapshot, actions }: { snapshot: RoomSnapshot; actions: RoomActions }) {
+  const navigate = useNavigate();
+  const { connected } = useSocket();
+  const meta = GAME_META[snapshot.gameType];
+  const game = snapshot.game as BaseGameState;
+  const me = snapshot.you as PlayerIndex;
+  const opp: PlayerIndex = me === 0 ? 1 : 0;
+  const isHost = me === 0;
+  const names: [string, string] = [snapshot.players[0]?.name ?? 'Player 1', snapshot.players[1]?.name ?? 'Player 2'];
+  const Board = GAME_BOARDS[snapshot.gameType];
+  const finished = snapshot.status === 'finished' && game.finished;
+  const [resultsHidden, setResultsHidden] = useState(false);
+  const [picker, setPicker] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [newName, setNewName] = useState(names[me]);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+
+  // Show results again whenever a new match finishes.
+  useEffect(() => setResultsHidden(false), [snapshot.matchNumber, finished]);
+
+  const wins = useMemo(() => {
+    const w: [number, number] = [0, 0];
+    for (const m of snapshot.history) if (m.winner !== null) w[m.winner]++;
+    return w;
+  }, [snapshot.history]);
+
+  const scoring = SCORING_GAMES.has(snapshot.gameType);
+  const status = statusLine(snapshot, names);
+  const canAct = snapshot.status === 'playing' && !game.finished && connected;
+  const opponentOffline = snapshot.players[opp] && !snapshot.players[opp]!.connected;
+
+  const leave = async () => {
+    await actions.leave();
+    navigate('/');
+  };
+
+  const playAgain = () => actions.restart();
+
+  return (
+    <div className="flex min-h-screen flex-col">
+      {/* Top bar */}
+      <header className="sticky top-0 z-30 border-b border-white/5 bg-ink-900/85 pt-[env(safe-area-inset-top)] backdrop-blur-xl">
+        <div className="mx-auto flex max-w-6xl items-center gap-2 px-3 py-2 sm:gap-3 sm:px-6 sm:py-3">
+          <div className="hidden sm:block">
+            <Logo size="sm" />
+          </div>
+          <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:justify-center sm:gap-3">
+            <GameIcon type={snapshot.gameType} size="sm" />
+            <div className="min-w-0">
+              <h1 className="truncate font-display text-base font-bold leading-tight sm:text-lg">{meta.name}</h1>
+              <p className="truncate text-[11px] text-slate-400 sm:text-xs">
+                Room <span className="font-mono font-semibold tracking-wider text-slate-200">{snapshot.code}</span> · Match {snapshot.matchNumber}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <SoundToggle />
+            <Button variant="danger" size="sm" className="h-10" onClick={() => setConfirmLeave(true)} icon={<LogOut className="size-4" />}>
+              <span className="hidden sm:inline">Leave</span>
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto grid w-full max-w-6xl flex-1 content-start gap-4 px-3 pb-28 pt-3 lg:pb-6 sm:gap-5 sm:px-6 sm:py-4 lg:grid-cols-[1fr_300px]">
+        <section className="min-w-0">
+          {/* Players */}
+          <div className="flex gap-2 sm:gap-3">
+            {[0, 1].map((i) => {
+              const idx = i as PlayerIndex;
+              return (
+                <PlayerBadge
+                  key={idx}
+                  index={idx}
+                  player={snapshot.players[idx]}
+                  isYou={me === idx}
+                  active={!game.finished && game.turn === idx}
+                  score={scoring ? game.scores[idx] : wins[idx]}
+                  subtitle={me === idx ? 'You' : snapshot.players[idx]?.connected ? 'Online' : 'Offline – reconnecting'}
+                  onRename={() => {
+                    setNewName(names[me]);
+                    setRenaming(true);
+                  }}
+                  align={idx === 1 ? 'right' : 'left'}
+                />
+              );
+            })}
+          </div>
+          <p className="mt-1 text-center text-[10px] uppercase tracking-wider text-slate-600 sm:text-[11px]">
+            {scoring ? 'Score this match' : 'Wins in this room'}
+          </p>
+
+          {/* Turn banner */}
+          <div
+            className={cn(
+              'mx-auto mt-2 flex w-fit max-w-full items-center gap-2 truncate rounded-full px-4 py-1.5 text-sm font-semibold transition sm:mt-3',
+              status.mine ? 'bg-gradient-to-r from-violet-500/30 to-indigo-500/30 text-white ring-1 ring-violet-400/50' : 'bg-white/5 text-slate-300',
+            )}
+            role="status"
+            aria-live="polite"
+          >
+            {!game.finished && game.turn !== null && (
+              <span className="size-2 rounded-full" style={{ background: PLAYER_COLORS[game.turn] }} />
+            )}
+            {status.text}
+          </div>
+          {opponentOffline && !game.finished && (
+            <p className="mt-2 text-center text-xs text-amber-300/80">{names[opp]} is offline. Their seat is saved – the match continues when they reconnect.</p>
+          )}
+
+          {/* Board */}
+          <div className="mt-3 sm:mt-4">
+            <Board view={snapshot.game} me={me} names={names} canAct={canAct} onMove={actions.move} />
+          </div>
+        </section>
+
+        {/* Sidebar */}
+        <aside className="space-y-4">
+          <div className="glass p-3 sm:p-4">
+            <h3 className="mb-2 hidden text-sm font-semibold text-slate-300 lg:block">Match controls</h3>
+            {isHost ? (
+              <div className="grid grid-cols-2 gap-2 lg:grid-cols-1">
+                <Button variant="secondary" className="w-full" icon={<RotateCcw className="size-4" />} onClick={playAgain}>
+                  Restart
+                </Button>
+                <Button variant="secondary" className="w-full" icon={<Gamepad2 className="size-4" />} onClick={() => setPicker(true)}>
+                  Change game
+                </Button>
+                {snapshot.rematchRequestedBy === 1 && <p className="col-span-2 text-xs text-emerald-300 lg:col-span-1">{names[1]} wants a rematch!</p>}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <Button
+                  variant="secondary"
+                  className="w-full"
+                  icon={<RotateCcw className="size-4" />}
+                  disabled={!finished || snapshot.rematchRequestedBy === 1}
+                  onClick={playAgain}
+                >
+                  {snapshot.rematchRequestedBy === 1 ? 'Rematch requested' : 'Request rematch'}
+                </Button>
+                <p className="text-xs text-slate-500">The room creator ({names[0]}) can restart or switch games.</p>
+              </div>
+            )}
+          </div>
+          <ChatCard
+            className="hidden lg:block"
+            messages={snapshot.chat}
+            me={me}
+            onSend={actions.sendChat}
+            disabled={!connected}
+            listClassName="h-56"
+          />
+          <MatchHistory history={snapshot.history} />
+        </aside>
+        <div className="lg:hidden">
+          <ChatFab messages={snapshot.chat} me={me} onSend={actions.sendChat} disabled={!connected} opponentName={names[opp]} />
+        </div>
+      </main>
+
+      {/* Results */}
+      {finished && !resultsHidden && (
+        <div className="fixed inset-0 z-[45] flex items-end justify-center bg-ink-950/60 backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="card w-full animate-fade-up rounded-b-none p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-center sm:max-w-sm sm:animate-pop sm:rounded-3xl">
+            <div
+              className={cn(
+                'mx-auto grid size-16 place-items-center rounded-2xl',
+                game.draw ? 'bg-white/10 text-slate-200' : game.winner === me ? 'bg-gradient-to-br from-amber-300 to-orange-500 text-white' : 'bg-white/10 text-slate-300',
+              )}
+            >
+              <Trophy className="size-8" />
+            </div>
+            <h2 className="mt-4 font-display text-3xl font-bold">
+              {game.draw ? 'It’s a draw!' : game.winner === me ? 'You win!' : `${names[game.winner!]} wins`}
+            </h2>
+            <p className="mt-1 text-sm text-slate-400">{snapshot.history.at(-1)?.summary}</p>
+            {scoring && (
+              <div className="mt-5 flex items-center justify-center gap-6">
+                {[0, 1].map((i) => (
+                  <div key={i} className="flex flex-col items-center gap-1">
+                    <Avatar name={names[i]} index={i as PlayerIndex} size="sm" />
+                    <span className="font-display text-3xl font-bold tabular-nums" style={{ color: PLAYER_COLORS[i] }}>
+                      {game.scores[i]}
+                    </span>
+                    <span className="max-w-24 truncate text-xs text-slate-400">{names[i]}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="mt-6 space-y-2">
+              <Button size="lg" className="w-full" icon={<RotateCcw className="size-5" />} onClick={playAgain} disabled={!isHost && snapshot.rematchRequestedBy === 1}>
+                {isHost ? 'Play again' : snapshot.rematchRequestedBy === 1 ? `Waiting for ${names[0]}…` : 'Play again'}
+              </Button>
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  variant="secondary"
+                  icon={<Gamepad2 className="size-4" />}
+                  onClick={() => setPicker(true)}
+                  disabled={!isHost}
+                  title={isHost ? undefined : 'Only the room creator can change the game'}
+                >
+                  Change game
+                </Button>
+                <Button variant="secondary" icon={<House className="size-4" />} onClick={leave}>
+                  Home
+                </Button>
+              </div>
+              <Button variant="ghost" size="sm" className="w-full" icon={<Eye className="size-4" />} onClick={() => setResultsHidden(true)}>
+                View final board
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+      {finished && resultsHidden && (
+        <button
+          onClick={() => setResultsHidden(false)}
+          className="fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-1/2 z-30 -translate-x-1/2 rounded-full bg-gradient-to-r from-violet-500 to-indigo-500 px-5 py-2.5 text-sm font-semibold shadow-xl"
+        >
+          Show results
+        </button>
+      )}
+
+      {isHost && (
+        <GamePickerModal open={picker} onClose={() => setPicker(false)} current={snapshot.gameType} onPick={(t, o) => actions.changeGame(t, o)} />
+      )}
+
+      <Modal open={confirmLeave} onClose={() => setConfirmLeave(false)} title="Leave the room?">
+        <p className="text-sm text-slate-400">
+          {isHost
+            ? 'You created this room – leaving will close it for both players.'
+            : game.finished
+              ? 'You’ll leave this room. The host can invite someone else.'
+              : 'Leaving now forfeits the current match.'}
+        </p>
+        <div className="mt-5 grid grid-cols-2 gap-2">
+          <Button variant="secondary" onClick={() => setConfirmLeave(false)}>
+            Stay
+          </Button>
+          <Button variant="danger" onClick={leave} icon={<LogOut className="size-4" />}>
+            Leave
+          </Button>
+        </div>
+      </Modal>
+
+      <Modal open={renaming} onClose={() => setRenaming(false)} title="Change your display name">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (newName.trim()) actions.rename(newName.trim());
+            setRenaming(false);
+          }}
+        >
+          <input className="input" value={newName} maxLength={PLAYER_NAME_MAX} autoFocus onChange={(e) => setNewName(e.target.value)} />
+          <Button type="submit" className="mt-4 w-full" disabled={!newName.trim()}>
+            Save name
+          </Button>
+        </form>
+      </Modal>
+    </div>
+  );
+}

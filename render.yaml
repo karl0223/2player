@@ -1,0 +1,37 @@
+# Render Blueprint – https://render.com/docs/blueprint-spec
+# One web service serves the React build, the REST API and Socket.IO on the same domain,
+# backed by a managed PostgreSQL database.
+services:
+  - type: web
+    name: duoplay
+    runtime: node
+    plan: free # change to "starter" or higher to avoid cold starts
+    region: oregon
+    buildCommand: npm ci --include=dev && npm run build
+    # Migrations run on every start (free plans have no pre-deploy command).
+    startCommand: npm run start:render
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: duoplay-db
+          property: connectionString
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: ROOM_TTL_HOURS
+        value: "24"
+      - key: LOG_LEVEL
+        value: info
+
+databases:
+  - name: duoplay-db
+    plan: free # free Render Postgres databases expire after 30 days – use "basic-256mb" or higher for long-term use
+    region: oregon
+    databaseName: duoplay
+    user: duoplay
+    ipAllowList: [] # only reachable from your Render services

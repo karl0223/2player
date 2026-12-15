@@ -1,0 +1,77 @@
+// DuoPlay database schema
+// Docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum RoomStatus {
+  WAITING  // room created, waiting for players / ready-up
+  PLAYING  // a match is in progress
+  FINISHED // the last match finished, waiting for rematch / game change
+  CLOSED   // closed by the host or expired
+}
+
+model Room {
+  id               String     @id @default(uuid())
+  roomCode         String     @unique
+  gameType         String
+  status           RoomStatus @default(WAITING)
+  options          Json       @default("{}")
+  /// Authoritative, server-side game state (includes secrets – never sent raw to clients)
+  currentGameState Json?
+  matchNumber      Int        @default(0)
+  version          Int        @default(0)
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+  expiresAt        DateTime
+
+  players Player[]
+  matches Match[]
+
+  @@index([expiresAt])
+  @@index([status])
+}
+
+model Player {
+  id               String   @id @default(uuid())
+  roomId           String
+  displayName      String
+  /// 1 = room creator, 2 = invited player
+  playerNumber     Int
+  /// HMAC-SHA256 of the guest session token. The raw token only lives in the player's browser.
+  sessionTokenHash String
+  connected        Boolean  @default(false)
+  ready            Boolean  @default(false)
+  joinedAt         DateTime @default(now())
+
+  room       Room    @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  matchesWon Match[] @relation("MatchWinner")
+
+  @@unique([roomId, playerNumber])
+  @@index([sessionTokenHash])
+}
+
+model Match {
+  id          String    @id @default(uuid())
+  roomId      String
+  matchNumber Int
+  gameType    String
+  /// null = draw (or abandoned)
+  winnerId    String?
+  winnerNumber Int?
+  finalScore  Json
+  summary     String
+  startedAt   DateTime
+  finishedAt  DateTime  @default(now())
+
+  room   Room    @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  winner Player? @relation("MatchWinner", fields: [winnerId], references: [id], onDelete: SetNull)
+
+  @@index([roomId, finishedAt])
+}

@@ -1,0 +1,167 @@
+/** Shared types used by both the client and the server. */
+
+export const GAME_TYPES = [
+  'tic-tac-toe',
+  'dots-and-boxes',
+  'sos',
+  'connect-four',
+  'gomoku',
+  'nim',
+  'paper-soccer',
+  'battleship',
+  'rock-paper-scissors',
+  'mastermind',
+] as const;
+
+export type GameType = (typeof GAME_TYPES)[number];
+
+/** 0 = Player 1 (room creator), 1 = Player 2 (invited player). */
+export type PlayerIndex = 0 | 1;
+
+export type Scores = [number, number];
+
+/** Fields every game state carries so the room layer can reason about turns and results generically. */
+export interface BaseGameState {
+  /** Whose turn it is. `null` for simultaneous phases (e.g. Rock Paper Scissors, Battleship placement). */
+  turn: PlayerIndex | null;
+  finished: boolean;
+  winner: PlayerIndex | null;
+  draw: boolean;
+  scores: Scores;
+  moveCount: number;
+  /** Who started this match (alternates between matches). */
+  starter: PlayerIndex;
+}
+
+export type MoveResult<S> = { ok: true; state: S } | { ok: false; error: string };
+
+export interface GameOptions {
+  /** Rock Paper Scissors: best-of-N. */
+  bestOf?: 3 | 5 | 10;
+  /** Board-size presets for grid games. */
+  size?: 'small' | 'medium' | 'large';
+}
+
+export type RoomStatus = 'waiting' | 'playing' | 'finished' | 'closed';
+
+export interface PlayerPublic {
+  index: PlayerIndex;
+  name: string;
+  connected: boolean;
+  ready: boolean;
+  isHost: boolean;
+}
+
+export interface MatchRecord {
+  matchNumber: number;
+  gameType: GameType;
+  winner: PlayerIndex | null;
+  winnerName: string | null;
+  draw: boolean;
+  scores: Scores;
+  summary: string;
+  finishedAt: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  player: PlayerIndex;
+  name: string;
+  text: string;
+  sentAt: string;
+}
+
+/** What a client receives about a room. The `game` field is a per-player *view* with secrets removed. */
+export interface RoomSnapshot {
+  code: string;
+  gameType: GameType;
+  options: GameOptions;
+  status: RoomStatus;
+  matchNumber: number;
+  version: number;
+  players: [PlayerPublic | null, PlayerPublic | null];
+  /** The viewer's own seat, or null for spectators (not currently used). */
+  you: PlayerIndex | null;
+  game: unknown | null;
+  rematchRequestedBy: PlayerIndex | null;
+  history: MatchRecord[];
+  /** Most recent chat messages (oldest first). */
+  chat: ChatMessage[];
+  expiresAt: string;
+}
+
+/** Lightweight public room info used on the join screen (GET /api/rooms/:code). */
+export interface RoomInfo {
+  code: string;
+  gameType: GameType;
+  status: RoomStatus;
+  hostName: string | null;
+  playerCount: number;
+  full: boolean;
+}
+
+export type RoomErrorCode =
+  | 'ROOM_NOT_FOUND'
+  | 'ROOM_FULL'
+  | 'ROOM_CLOSED'
+  | 'INVALID_INPUT'
+  | 'INVALID_MOVE'
+  | 'NOT_YOUR_TURN'
+  | 'NOT_IN_ROOM'
+  | 'NOT_HOST'
+  | 'STALE_STATE'
+  | 'GAME_NOT_ACTIVE'
+  | 'RATE_LIMITED'
+  | 'UNAUTHORIZED'
+  | 'SERVER_ERROR';
+
+export interface RoomError {
+  code: RoomErrorCode;
+  message: string;
+}
+
+export type Ack<T> = (res: { ok: true; data: T } | { ok: false; error: RoomError }) => void;
+
+export interface SessionInfo {
+  roomCode: string;
+  token: string;
+  playerIndex: PlayerIndex;
+}
+
+/* ---------------------------- Socket.IO events ---------------------------- */
+
+export interface ClientToServerEvents {
+  create_room: (
+    payload: { name: string; gameType: GameType; options?: GameOptions },
+    ack: Ack<{ session: SessionInfo; snapshot: RoomSnapshot }>,
+  ) => void;
+  join_room: (
+    payload: { roomCode: string; name?: string; token?: string },
+    ack: Ack<{ session: SessionInfo; snapshot: RoomSnapshot }>,
+  ) => void;
+  player_ready: (payload: { roomCode: string; ready: boolean }, ack?: Ack<null>) => void;
+  make_move: (payload: { roomCode: string; move: unknown; version?: number }, ack?: Ack<null>) => void;
+  restart_game: (payload: { roomCode: string }, ack?: Ack<null>) => void;
+  change_game: (payload: { roomCode: string; gameType: GameType; options?: GameOptions }, ack?: Ack<null>) => void;
+  rename: (payload: { roomCode: string; name: string }, ack?: Ack<null>) => void;
+  leave_room: (payload: { roomCode: string }, ack?: Ack<null>) => void;
+  request_game_state: (payload: { roomCode: string }, ack?: Ack<RoomSnapshot>) => void;
+  send_chat: (payload: { roomCode: string; text: string }, ack?: Ack<ChatMessage>) => void;
+}
+
+export interface ServerToClientEvents {
+  room_created: (snapshot: RoomSnapshot) => void;
+  room_joined: (snapshot: RoomSnapshot) => void;
+  room_updated: (snapshot: RoomSnapshot) => void;
+  player_connected: (payload: { player: PlayerIndex; name: string; snapshot: RoomSnapshot }) => void;
+  player_disconnected: (payload: { player: PlayerIndex; name: string; snapshot: RoomSnapshot }) => void;
+  player_left: (payload: { player: PlayerIndex; name: string; snapshot: RoomSnapshot }) => void;
+  game_started: (snapshot: RoomSnapshot) => void;
+  game_updated: (snapshot: RoomSnapshot) => void;
+  turn_changed: (payload: { turn: PlayerIndex | null }) => void;
+  game_finished: (payload: { winner: PlayerIndex | null; draw: boolean; snapshot: RoomSnapshot }) => void;
+  game_restarted: (snapshot: RoomSnapshot) => void;
+  room_closed: (payload: { reason: string }) => void;
+  chat_message: (message: ChatMessage) => void;
+  room_error: (error: RoomError) => void;
+}
