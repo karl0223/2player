@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { GAME_TYPES } from '../../../shared/types';
+import { AI_DIFFICULTIES, GAME_TYPES } from '../../../shared/types';
 import { CHAT_MESSAGE_MAX, PLAYER_NAME_MAX, ROOM_CODE_PATTERN } from '../../../shared/constants';
 import { sanitizeChat, sanitizeName } from './sanitize';
 
@@ -28,7 +28,16 @@ export const optionsSchema = z
 const tokenSchema = z.string().min(20).max(128).regex(/^[A-Za-z0-9_-]+$/);
 
 export const schemas = {
-  createRoom: z.object({ name: nameSchema, gameType: gameTypeSchema, options: optionsSchema }).strict(),
+  createRoom: z
+    .object({
+      name: nameSchema,
+      gameType: gameTypeSchema,
+      options: optionsSchema,
+      mode: z.enum(['pvp', 'ai']).default('pvp'),
+      difficulty: z.enum(AI_DIFFICULTIES).optional(),
+    })
+    .strict(),
+  difficulty: z.object({ roomCode: roomCodeSchema, difficulty: z.enum(AI_DIFFICULTIES) }).strict(),
   joinRoom: z.object({ roomCode: roomCodeSchema, name: nameSchema.optional(), token: tokenSchema.optional() }).strict(),
   ready: z.object({ roomCode: roomCodeSchema, ready: z.boolean() }).strict(),
   move: z

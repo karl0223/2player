@@ -157,6 +157,26 @@ describe('RoomManager', () => {
     expect(r.status).toBe('finished');
   });
 
+  it('AI rooms start immediately, keep the bot seat closed and survive a restart', async () => {
+    const { rooms, store } = setup();
+    const { room } = rooms.createRoom({ name: 'Kai', gameType: 'connect-four', mode: 'ai', difficulty: 'hard' });
+    expect(room.status).toBe('playing');
+    expect(room.ai).toEqual({ difficulty: 'hard', seat: 1 });
+    expect(code(() => rooms.join(room.code, { name: 'Eve' }))).toBe('ROOM_FULL');
+    expect(rooms.setConnection(room, 1, 'x', false).changed).toBe(false);
+    expect(code(() => rooms.setDifficulty(room, 1, 'easy'))).not.toBe('NO_ERROR');
+    rooms.setDifficulty(room, 0, 'easy');
+    expect(room.players[1]!.name).toBe('AI · Easy');
+    await rooms.flush();
+    const restarted = new RoomManager({ store, secret: 'test-secret-test-secret', roomTtlMs: 3600_000 });
+    await restarted.restore();
+    const r = restarted.get(room.code)!;
+    expect(r.ai).toEqual({ difficulty: 'easy', seat: 1 });
+    expect(r.players[1]!.connected).toBe(true);
+    expect(r.players[0]!.connected).toBe(false);
+    expect(restarted.snapshot(r, 0).ai).toMatchObject({ difficulty: 'easy', seat: 1 });
+  });
+
   it('snapshots strip secrets per viewer', () => {
     const { rooms } = setup();
     const { room } = rooms.createRoom({ name: 'Alex', gameType: 'mastermind' });

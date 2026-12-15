@@ -1,12 +1,14 @@
 # DuoPlay – Play Together, Anywhere
 
-DuoPlay is a real-time online arcade for two players. Pick one of 40 games and create a private room. Then send the invitation link to a friend anywhere in the world. No accounts are needed.
+DuoPlay is a real-time online arcade for two players. Pick one of 40 games, then choose **2 Players** to create a private room and send the invitation link to a friend anywhere in the world, or **Vs AI** to play the computer straight away at Easy, Medium or Hard. No accounts are needed.
 
 ```
 https://your-app.onrender.com/room/X7K92P
 ```
 
 - **40 multiplayer games in 5 categories**: Strategy & Board, Casual & Quick, Arcade & Action (real-time), Puzzle & Math, and Classic & Party. The home page groups the games by category and has category filters and search.
+- **Single-player vs AI in every game**: each game has its own computer opponent (minimax with alpha-beta, nim-sum, probability-density Battleship hunting, Knuth-style Mastermind, expectimax 2048, ball-trajectory prediction and more) with Easy, Medium and Hard levels. The AI plays fair: it sees exactly what a human in its seat would see and its moves go through the same server validation.
+- **Step-by-step tutorials**: every game has a "How to play" walkthrough on its mode screen and inside the match.
 - **Real-time arcade games**: Pong, Air Hockey, Snake Duel, Tank Battle, Mini Battle Arena, Brick Breaker Duel and Mini Racing Duel are simulated on the server about 30 times a second. Players send only their controls (joystick, buttons, swipes or keyboard).
 - **Server-authoritative**: the server checks every move, controls the turns and decides the winner. Clients only send what they intend to do.
 - **Private information stays private**: hidden boards, hands, codes and sealed picks never reach the opposing player. This covers Battleship, Mastermind, Codebreaker, Who Is It?, Color Clash, Blackjack, Sudoku Race, Number Battle, both Rock Paper Scissors games, and the server's dice and shuffle state.
@@ -58,6 +60,7 @@ duoplay/
 ├── shared/
 │   ├── types/              Shared TypeScript types & socket event contracts
 │   ├── game-rules/         Pure rule modules – one per game (+ optional real-time tick)
+│   ├── ai/                 Computer opponents – one per game, plus shared search helpers
 │   └── constants/          Game catalogue, limits, colours
 ├── prisma/
 │   ├── schema.prisma
@@ -256,11 +259,20 @@ realtime: {
 - **Saving:** live matches are saved to the database every few seconds.
 - **Chance:** games with dice, decks or generated boards use a seeded random generator that is part of the saved game state. It never appears in what clients receive, so nobody can predict the next card or roll.
 
+### Single-player vs AI
+
+Choosing a game opens `/play/:gameType`, where the player picks **2 Players** or **Vs AI**. The difficulty picker appears only after choosing Vs AI.
+
+- **Rooms:** an AI room is an ordinary room whose second seat is a bot (`isBot`, always online, with an unguessable token so nobody can take the seat). The match starts as soon as the room is created, so there is no waiting room.
+- **Bot runner** (`server/src/rooms/BotRunner.ts`): after every state change it asks the game's AI for a delay, shows "AI is thinking…", then calls `choose()` with `liveView(room, aiSeat)`, the same filtered view a human in that seat receives. The move goes through `rooms.move()`, so the AI cannot make an illegal move or see hidden information. Real-time games call `control()` every frame before the physics step.
+- **AIs** live in `shared/ai/games/*.ts` and implement `GameAI` (`delay`, `choose`, and optionally `observe`, `control`, `comment`). Search-based AIs run under a time budget (about 40, 120 and 450 ms for Easy, Medium and Hard) so they never block the event loop. In pure-luck games (Dots Race, War) and Truth or Dare, the level makes no difference, and the mode screen says so.
+- **Results and stats:** match records carry `mode`, `difficulty` and `durationMs`. The results screen shows both scores, the winner, the level and the duration, with Play Again, Change Difficulty and Return to Game Menu. Each browser keeps its own AI win/loss/draw record per game and level (in `localStorage`), separate from the multiplayer history.
+
 ### Socket events
 
 | Client → server | Server → client |
 |-----------------|-----------------|
-| `create_room`, `join_room`, `player_ready`, `make_move`, `game_input`, `restart_game`, `change_game`, `rename`, `send_chat`, `leave_room`, `request_game_state` | `room_created`, `room_joined`, `room_updated`, `player_connected`, `player_disconnected`, `player_left`, `game_started`, `game_updated`, `turn_changed`, `game_finished`, `game_tick`, `game_restarted`, `chat_message`, `room_closed`, `room_error` |
+| `create_room` (with `mode` and `difficulty`), `join_room`, `player_ready`, `make_move`, `game_input`, `restart_game`, `change_game`, `set_ai_difficulty`, `rename`, `send_chat`, `leave_room`, `request_game_state` | `room_created`, `room_joined`, `room_updated`, `player_connected`, `player_disconnected`, `player_left`, `game_started`, `game_updated`, `turn_changed`, `game_finished`, `game_tick`, `game_restarted`, `chat_message`, `room_closed`, `room_error` |
 
 Every client event answers through an acknowledgement callback: `{ ok: true, data }` or `{ ok: false, error: { code, message } }`.
 
@@ -328,11 +340,13 @@ The starting player alternates every match.
 npm test
 ```
 
-188 tests in 16 suites:
+332 tests in 18 suites:
 
 - **`tests/games/*.test.ts`**: every game's rules are tested on their own for wins, draws, invalid moves, turn order and hidden information. Arcade games are tested by running their simulations with scripted controls.
 - **`tests/expansion.test.ts`**: checks that the catalogue has 40 games, starts a match of every game over a real socket and confirms the random-number state is never sent, and tests real-time frames, controls, outsider input and pausing on disconnect. Hidden-information views are tested for Battleship, Mastermind and Rock Paper Scissors.
 - **`tests/roomManager.test.ts`**: room creation, unique codes, joining, capacity, token authentication, reconnection, turn validation, stale and duplicate moves, history, rematches, host-only actions, forfeits, expiry, restoring after a restart, and per-viewer snapshots.
+- **`tests/ai.test.ts`**: every one of the 40 games has an AI. Each game is played AI-vs-AI at every level to check it makes only legal moves and finishes; stronger levels must beat weaker ones (Hard never loses Tic-Tac-Toe; Hard beats Easy in Connect 4, Reversi, Checkers, Gomoku, Nim, Battleship and more); and the AI never receives hidden information.
+- **`tests/aiRooms.test.ts`**: single-player rooms over a real socket: instant start, bot replies, a full match to the end with mode, difficulty and duration recorded, changing difficulty, the bot seat can't be taken, and the bot drives a real-time game.
 - **`tests/socket.test.ts`**: a real server with Socket.IO clients. Covers the HTTP API, security headers, create and join, input validation and sanitising, full rooms, impersonation attempts, synchronised state, double-click moves, simultaneous RPS picks, secret privacy across every payload, disconnects and token reconnection, restart and change-game permissions, host leave, rate limiting, and chat (delivery, text cleanup, outsiders blocked, spam limits, history after reconnecting, and chat never invalidating a move).
 
 The integration tests use the in-memory store, so they don't need a database.

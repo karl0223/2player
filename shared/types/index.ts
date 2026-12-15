@@ -81,12 +81,26 @@ export interface GameOptions {
 
 export type RoomStatus = 'waiting' | 'playing' | 'finished' | 'closed';
 
+/** 'pvp' = two people via invite link; 'ai' = one person vs a server-side computer opponent. */
+export type GameMode = 'pvp' | 'ai';
+export const AI_DIFFICULTIES = ['easy', 'medium', 'hard'] as const;
+export type AiDifficulty = (typeof AI_DIFFICULTIES)[number];
+
+export interface AiInfo {
+  difficulty: AiDifficulty;
+  /** The computer seat (always Player 2). */
+  seat: PlayerIndex;
+  /** True while the AI has an action queued ("AI is thinking…"). */
+  thinking: boolean;
+}
+
 export interface PlayerPublic {
   index: PlayerIndex;
   name: string;
   connected: boolean;
   ready: boolean;
   isHost: boolean;
+  isBot?: boolean;
 }
 
 export interface MatchRecord {
@@ -98,6 +112,9 @@ export interface MatchRecord {
   scores: Scores;
   summary: string;
   finishedAt: string;
+  mode?: GameMode;
+  difficulty?: AiDifficulty;
+  durationMs?: number;
 }
 
 export interface ChatMessage {
@@ -124,6 +141,10 @@ export interface RoomSnapshot {
   history: MatchRecord[];
   /** Most recent chat messages (oldest first). */
   chat: ChatMessage[];
+  /** Present in single-player rooms. */
+  ai: AiInfo | null;
+  /** When the current match started (ISO), for durations. */
+  matchStartedAt: string | null;
   expiresAt: string;
 }
 
@@ -169,7 +190,7 @@ export interface SessionInfo {
 
 export interface ClientToServerEvents {
   create_room: (
-    payload: { name: string; gameType: GameType; options?: GameOptions },
+    payload: { name: string; gameType: GameType; options?: GameOptions; mode?: GameMode; difficulty?: AiDifficulty },
     ack: Ack<{ session: SessionInfo; snapshot: RoomSnapshot }>,
   ) => void;
   join_room: (
@@ -181,6 +202,8 @@ export interface ClientToServerEvents {
   restart_game: (payload: { roomCode: string }, ack?: Ack<null>) => void;
   change_game: (payload: { roomCode: string; gameType: GameType; options?: GameOptions }, ack?: Ack<null>) => void;
   rename: (payload: { roomCode: string; name: string }, ack?: Ack<null>) => void;
+  /** Single-player rooms: change difficulty and start a fresh match. */
+  set_ai_difficulty: (payload: { roomCode: string; difficulty: AiDifficulty }, ack?: Ack<null>) => void;
   leave_room: (payload: { roomCode: string }, ack?: Ack<null>) => void;
   request_game_state: (payload: { roomCode: string }, ack?: Ack<RoomSnapshot>) => void;
   send_chat: (payload: { roomCode: string; text: string }, ack?: Ack<ChatMessage>) => void;

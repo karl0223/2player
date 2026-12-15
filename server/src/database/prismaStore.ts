@@ -12,6 +12,7 @@ interface PersistedGame {
   state: BaseGameState | null;
   startedAt: string | null;
   chat?: ChatMessage[];
+  ai?: RoomRecord['ai'];
 }
 
 /** PostgreSQL persistence through Prisma. */
@@ -47,7 +48,7 @@ export class PrismaStore implements RoomStore {
       const persisted = row.currentGameState as unknown as PersistedGame | null;
       const history: MatchRecord[] = row.matches
         .map((m) => {
-          const score = m.finalScore as unknown as { scores: Scores; winnerName: string | null };
+          const score = m.finalScore as unknown as { scores: Scores; winnerName: string | null; mode?: MatchRecord['mode']; difficulty?: MatchRecord['difficulty']; durationMs?: number };
           return {
             matchNumber: m.matchNumber,
             gameType: m.gameType as GameType,
@@ -57,6 +58,9 @@ export class PrismaStore implements RoomStore {
             scores: score?.scores ?? [0, 0],
             summary: m.summary,
             finishedAt: m.finishedAt.toISOString(),
+            mode: score?.mode,
+            difficulty: score?.difficulty,
+            durationMs: score?.durationMs,
           };
         })
         .reverse();
@@ -74,6 +78,7 @@ export class PrismaStore implements RoomStore {
         rematchRequestedBy: null,
         history,
         chat: persisted?.chat ?? [],
+        ai: persisted?.ai ?? null,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
         expiresAt: row.expiresAt,
@@ -83,8 +88,8 @@ export class PrismaStore implements RoomStore {
 
   async saveRoom(room: RoomRecord): Promise<void> {
     const game: PersistedGame | null =
-      room.game || room.chat.length
-        ? { state: room.game, startedAt: room.matchStartedAt?.toISOString() ?? null, chat: room.chat }
+      room.game || room.chat.length || room.ai
+        ? { state: room.game, startedAt: room.matchStartedAt?.toISOString() ?? null, chat: room.chat, ai: room.ai }
         : null;
     const data = {
       roomCode: room.code,
@@ -127,7 +132,7 @@ export class PrismaStore implements RoomStore {
         gameType: match.gameType,
         winnerId: winnerPlayerId,
         winnerNumber: match.winner === null ? null : match.winner + 1,
-        finalScore: { scores: match.scores, winnerName: match.winnerName } as Prisma.InputJsonValue,
+        finalScore: { scores: match.scores, winnerName: match.winnerName, mode: match.mode, difficulty: match.difficulty, durationMs: match.durationMs } as Prisma.InputJsonValue,
         summary: match.summary,
         startedAt,
         finishedAt: new Date(match.finishedAt),

@@ -1,4 +1,4 @@
-import type { BaseGameState, ChatMessage, GameOptions, GameType, MatchRecord, PlayerIndex, RoomStatus } from '../../../shared/types';
+import type { AiDifficulty, BaseGameState, ChatMessage, GameOptions, GameType, MatchRecord, PlayerIndex, RoomStatus } from '../../../shared/types';
 
 export interface PlayerRecord {
   id: string;
@@ -27,6 +27,12 @@ export interface RoomRecord {
   rematchRequestedBy: PlayerIndex | null;
   history: MatchRecord[];
   chat: ChatMessage[];
+  /** Single-player rooms: the computer opponent in seat `seat`. */
+  ai: { difficulty: AiDifficulty; seat: PlayerIndex } | null;
+  /** Transient (not persisted): the AI has an action queued. */
+  aiThinking?: boolean;
+  /** Transient AI scratch memory for the current match. */
+  aiMemory?: Record<string, unknown>;
   createdAt: Date;
   updatedAt: Date;
   expiresAt: Date;

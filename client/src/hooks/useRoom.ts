@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ROOM_CODE_PATTERN } from '@shared/constants';
-import type { ChatMessage, GameOptions, GameType, PlayerIndex, RoomInfo, RoomSnapshot, SessionInfo } from '@shared/types';
+import type { AiDifficulty, ChatMessage, GameOptions, GameType, PlayerIndex, RoomInfo, RoomSnapshot, SessionInfo } from '@shared/types';
 import { useSocket } from '../contexts/SocketContext';
 import { useSound } from '../contexts/SoundContext';
 import { useToast } from '../contexts/ToastContext';
@@ -264,6 +264,8 @@ export function useRoom(code: string) {
     },
     restart: () => run('restart_game', { roomCode: code }),
     changeGame: (gameType: GameType, options: GameOptions) => run('change_game', { roomCode: code, gameType, options }),
+    /** Single-player rooms: switch AI difficulty (restarts the match). */
+    setDifficulty: (difficulty: AiDifficulty) => run('set_ai_difficulty', { roomCode: code, difficulty }),
     /** Continuous controls for real-time games (fire-and-forget, may be dropped). */
     input: (input: unknown) => {
       socket.volatile.emit('game_input', { roomCode: code, input });

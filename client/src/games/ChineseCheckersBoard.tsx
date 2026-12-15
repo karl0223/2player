@@ -33,7 +33,7 @@ export function ChineseCheckersBoard({ view, me, canAct, onMove }: BoardProps<Ch
             <g
               key={h.key}
               role="button"
-              aria-label={`Hole ${h.key}${owner === undefined ? '' : mine ? ', your marble' : ', opponent marble'}`}
+              aria-label={`Hole ${h.key}${owner === undefined ? '' : mine ? ', your marble' : ', opponent marble'}${isDest ? ', move here' : ''}`}
               className={cn((isDest || (mine && myTurn)) && 'cursor-pointer')}
               onClick={() => {
                 if (!myTurn) return;

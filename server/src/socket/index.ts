@@ -1,12 +1,14 @@
 import type { Server, Socket } from 'socket.io';
 import type { z } from 'zod';
 import type {
+  ChatMessage,
   ClientToServerEvents,
   PlayerIndex,
   RoomError as RoomErrorPayload,
   ServerToClientEvents,
 } from '../../../shared/types';
 import { KeyedWindowLimiter, TokenBucket } from '../middleware/rateLimit';
+import { BotRunner } from '../rooms/BotRunner';
 import { RoomError, type RoomManager } from '../rooms/RoomManager';
 import type { RoomRecord } from '../rooms/types';
 import { logger } from '../utils/logger';
@@ -71,6 +73,36 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
       for (const id of p.socketIds) io.to(id).emit('game_finished', { winner: room.game.winner, draw: room.game.draw, snapshot });
     }
   };
+
+  const broadcastChat = (room: RoomRecord, message: ChatMessage) => {
+    for (const p of room.players) {
+      if (!p) continue;
+      for (const id of p.socketIds) io.to(id).emit('chat_message', message);
+    }
+  };
+
+  /** Broadcast the result of a move (human or AI). */
+  const afterMove = (room: RoomRecord, turnChanged: boolean, finished: unknown) => {
+    emitToRoom(room, 'game_updated');
+    if (turnChanged) io.to(room.code).emit('turn_changed', { turn: room.game?.turn ?? null });
+    if (finished) emitFinished(room);
+  };
+
+  /** Broadcast a move and, in AI rooms, let the bot sign off with a friendly line. */
+  const afterAnyMove = (room: RoomRecord, turnChanged: boolean, finished: unknown) => {
+    afterMove(room, turnChanged, finished);
+    if (finished && room.ai) {
+      const humanWon = room.game?.winner === 0;
+      const line = room.game?.draw ? 'A draw – well matched! 🤝' : humanWon ? 'Well played – you got me! 👏' : 'GG! Fancy a rematch? 🤖';
+      broadcastChat(room, rooms.chat(room, room.ai.seat, line));
+    }
+  };
+
+  const bots = new BotRunner(rooms, {
+    moved: afterAnyMove,
+    thinking: (room) => emitToRoom(room, 'room_updated'),
+    say: (room, text) => broadcastChat(room, rooms.chat(room, room.ai!.seat, text)),
+  });
 
   io.on('connection', (socket: AppSocket) => {
     socket.data.bucket = new TokenBucket(30, 15);
@@ -151,6 +183,7 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
       }
       const { room, token, index } = rooms.createRoom(data);
       bind(room, index);
+      bots.plan(room);
       const snapshot = rooms.snapshot(room, index);
       socket.emit('room_created', snapshot);
       return { session: { roomCode: room.code, token, playerIndex: index }, snapshot };
@@ -167,6 +200,7 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
       // Tell the other seat.
       if (!reconnected || changed) emitPlayerEvent(room, 'player_connected', index, player.name);
       if (wasWaiting && room.status === 'playing') emitToRoom(room, 'game_started');
+      bots.plan(room);
       return { session: { roomCode: room.code, token, playerIndex: index }, snapshot };
     });
 
@@ -185,9 +219,8 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
       const { room, index } = seat(roomCode);
       try {
         const { turnChanged, finished } = rooms.move(room, index, move, version);
-        emitToRoom(room, 'game_updated');
-        if (turnChanged) io.to(room.code).emit('turn_changed', { turn: room.game?.turn ?? null });
-        if (finished) emitFinished(room);
+        bots.plan(room);
+        afterAnyMove(room, turnChanged, finished);
       } catch (err) {
         // Resync the offending client so its UI matches the authoritative state.
         if (err instanceof RoomError && (err.code === 'STALE_STATE' || err.code === 'NOT_YOUR_TURN')) {
@@ -200,13 +233,22 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
     on('restart_game', schemas.roomOnly, ({ roomCode }) => {
       const { room, index } = seat(roomCode);
       const { restarted } = rooms.restart(room, index);
+      bots.plan(room);
       emitToRoom(room, restarted ? 'game_restarted' : 'room_updated');
     });
 
     on('change_game', schemas.changeGame, ({ roomCode, gameType, options }) => {
       const { room, index } = seat(roomCode);
       rooms.changeGame(room, index, gameType, options);
+      bots.plan(room);
       emitToRoom(room, room.status === 'playing' ? 'game_restarted' : 'room_updated');
+    });
+
+    on('set_ai_difficulty', schemas.difficulty, ({ roomCode, difficulty }) => {
+      const { room, index } = seat(roomCode);
+      rooms.setDifficulty(room, index, difficulty);
+      bots.plan(room);
+      emitToRoom(room, 'game_restarted');
     });
 
     // Real-time controls: frequent, tiny, fire-and-forget. Own bucket so they never starve other events.
@@ -229,10 +271,7 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
       const { room, index } = seat(roomCode);
       if (!chatBucket.take()) throw new RoomError('RATE_LIMITED', 'You are sending messages too quickly.');
       const message = rooms.chat(room, index, text);
-      for (const p of room.players) {
-        if (!p) continue;
-        for (const id of p.socketIds) io.to(id).emit('chat_message', message);
-      }
+      broadcastChat(room, message);
       return message;
     });
 
@@ -252,6 +291,7 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
       void socket.leave(roomCode);
       const { closed } = rooms.leave(room, index);
       if (closed) {
+        bots.cancel(room);
         io.to(roomCode).emit('room_closed', { reason: `${name} closed the room.` });
         io.in(roomCode).socketsLeave(roomCode);
       } else {
@@ -282,10 +322,10 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
     last = now;
     for (const room of rooms.liveRooms()) {
       try {
+        bots.control(room, dt);
         const { changed, finished } = rooms.tick(room, dt);
         if (finished) {
-          emitToRoom(room, 'game_updated');
-          emitFinished(room);
+          afterAnyMove(room, false, finished);
         } else if (changed) {
           for (const p of room.players) {
             if (!p) continue;
@@ -302,7 +342,10 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
   io.engine.on('close', () => clearInterval(loop));
 
   return {
-    stop: () => clearInterval(loop),
+    stop: () => {
+      clearInterval(loop);
+      bots.stop();
+    },
     /** Notify sockets in rooms that expired. */
     notifyClosed(roomsClosed: RoomRecord[], reason: string) {
       for (const room of roomsClosed) {

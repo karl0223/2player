@@ -1,4 +1,4 @@
-import { Crown, Pencil } from 'lucide-react';
+import { Bot, Crown, Pencil } from 'lucide-react';
 import { PLAYER_COLORS } from '@shared/constants';
 import type { PlayerPublic } from '@shared/types';
 import { cn } from '../utils/cn';
@@ -68,7 +68,7 @@ export function PlayerBadge({ player, index, isYou, active, score, subtitle, onR
           )}
         </div>
         <div className={cn('flex min-w-0 items-center gap-1.5 text-[11px] text-slate-400 sm:text-xs', align === 'right' && 'flex-row-reverse')}>
-          <ConnectionDot connected={player.connected} />
+          {player.isBot ? <Bot className="size-3.5 shrink-0 text-sky-300" aria-label="Computer player" /> : <ConnectionDot connected={player.connected} />}
           <span className="truncate">{subtitle ?? (isYou ? 'You' : player.connected ? 'Online' : 'Offline')}</span>
         </div>
       </div>

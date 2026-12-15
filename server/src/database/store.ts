@@ -21,5 +21,8 @@ export function snapshotRoom(room: RoomRecord): RoomRecord {
     players: room.players.map((p) => (p ? { ...p, socketIds: new Set<string>() } : null)) as RoomRecord['players'],
     history: room.history.map((h) => ({ ...h })),
     chat: room.chat.map((m) => ({ ...m })),
+    ai: room.ai ? { ...room.ai } : null,
+    aiThinking: false,
+    aiMemory: undefined,
   };
 }

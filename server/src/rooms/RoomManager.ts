@@ -1,6 +1,8 @@
 import { CHAT_HISTORY_LIMIT } from '../../../shared/constants';
 import type {
+  AiDifficulty,
   ChatMessage,
+  GameMode,
   GameOptions,
   GameType,
   MatchRecord,
@@ -16,6 +18,8 @@ import { generateRoomCode, generateSessionToken, hashToken, newId, tokenMatches 
 import { logger } from '../utils/logger';
 import { normalizeOptions } from '../utils/validation';
 import type { PlayerRecord, RoomRecord } from './types';
+
+export const botName = (d: AiDifficulty) => `AI · ${d[0].toUpperCase()}${d.slice(1)}`;
 
 export class RoomError extends Error {
   constructor(
@@ -70,7 +74,11 @@ export class RoomManager {
   /** Restore active rooms after a server restart. */
   async restore(): Promise<number> {
     const rooms = await this.store.loadActiveRooms(this.now());
-    for (const room of rooms) this.rooms.set(room.code, room);
+    for (const room of rooms) {
+      if (room.ai && room.players[room.ai.seat]) room.players[room.ai.seat]!.connected = true;
+      room.aiMemory = {};
+      this.rooms.set(room.code, room);
+    }
     if (rooms.length) logger.info('Restored active rooms from storage', { count: rooms.length });
     return rooms.length;
   }
@@ -122,7 +130,7 @@ export class RoomManager {
       matchNumber: room.matchNumber,
       version: room.version,
       players: room.players.map((p) =>
-        p ? { index: p.index, name: p.name, connected: p.connected, ready: p.ready, isHost: p.index === 0 } : null,
+        p ? { index: p.index, name: p.name, connected: p.connected, ready: p.ready, isHost: p.index === 0, isBot: room.ai?.seat === p.index } : null,
       ) as RoomSnapshot['players'],
       you: viewer,
       // Each viewer gets a projection with the opponent's secrets removed.
@@ -130,6 +138,8 @@ export class RoomManager {
       rematchRequestedBy: room.rematchRequestedBy,
       history: room.history.slice(-20),
       chat: room.chat.slice(-CHAT_HISTORY_LIMIT),
+      ai: room.ai ? { ...room.ai, thinking: !!room.aiThinking } : null,
+      matchStartedAt: room.matchStartedAt?.toISOString() ?? null,
       expiresAt: room.expiresAt.toISOString(),
     };
   }
@@ -138,7 +148,7 @@ export class RoomManager {
   /* Room lifecycle                                                       */
   /* ------------------------------------------------------------------ */
 
-  createRoom(input: { name: string; gameType: GameType; options?: GameOptions }) {
+  createRoom(input: { name: string; gameType: GameType; options?: GameOptions; mode?: GameMode; difficulty?: AiDifficulty }) {
     let code = generateRoomCode();
     while (this.rooms.has(code)) code = generateRoomCode();
     const now = this.now();
@@ -157,13 +167,22 @@ export class RoomManager {
       rematchRequestedBy: null,
       history: [],
       chat: [],
+      ai: null,
       createdAt: now,
       updatedAt: now,
       expiresAt: new Date(now.getTime() + this.ttl),
     };
+    if (input.mode === 'ai') {
+      // Single-player: the computer takes seat 2 and the match starts straight away.
+      const difficulty = input.difficulty ?? 'medium';
+      room.ai = { difficulty, seat: 1 };
+      room.players[1] = this.newBot(difficulty);
+      room.players[0]!.ready = true;
+      this.startMatch(room);
+    }
     this.rooms.set(code, room);
     this.persist(room);
-    logger.info('Room created', { code, gameType: room.gameType });
+    logger.info('Room created', { code, gameType: room.gameType, mode: input.mode ?? 'pvp' });
     return { room, token, index: 0 as PlayerIndex };
   }
 
@@ -196,7 +215,7 @@ export class RoomManager {
 
   setConnection(room: RoomRecord, index: PlayerIndex, socketId: string, connected: boolean) {
     const player = room.players[index];
-    if (!player) return { changed: false };
+    if (!player || room.ai?.seat === index) return { changed: false };
     const before = player.connected;
     if (connected) player.socketIds.add(socketId);
     else player.socketIds.delete(socketId);
@@ -328,6 +347,16 @@ export class RoomManager {
     return { restarted: false };
   }
 
+  /** Single-player rooms: switch AI difficulty and start a fresh match. */
+  setDifficulty(room: RoomRecord, index: PlayerIndex, difficulty: AiDifficulty) {
+    this.requirePlayer(room, index);
+    if (!room.ai) throw new RoomError('INVALID_INPUT', 'This room has no AI opponent.');
+    if (index !== 0) throw new RoomError('NOT_HOST', 'Only the room creator can change the difficulty.');
+    room.ai.difficulty = difficulty;
+    room.players[room.ai.seat]!.name = botName(difficulty);
+    this.startMatch(room);
+  }
+
   changeGame(room: RoomRecord, index: PlayerIndex, gameType: GameType, options: GameOptions) {
     this.requirePlayer(room, index);
     if (index !== 0) throw new RoomError('NOT_HOST', 'Only the room creator can change the game.');
@@ -421,6 +450,20 @@ export class RoomManager {
     };
   }
 
+  private newBot(difficulty: AiDifficulty): PlayerRecord {
+    return {
+      id: newId(),
+      index: 1,
+      name: botName(difficulty),
+      // A random, never-shared token: nobody can take over the AI's seat.
+      tokenHash: hashToken(generateSessionToken(), this.secret),
+      connected: true,
+      ready: true,
+      joinedAt: this.now(),
+      socketIds: new Set(),
+    };
+  }
+
   private requirePlayer(room: RoomRecord, index: PlayerIndex) {
     const p = room.players[index];
     if (!p) throw new RoomError('NOT_IN_ROOM', 'You are not a player in this room.');
@@ -445,6 +488,7 @@ export class RoomManager {
     room.status = 'playing';
     room.rematchRequestedBy = null;
     room.players.forEach((p) => p && (p.ready = true));
+    room.aiMemory = {};
     this.touch(room);
   }
 
@@ -460,6 +504,9 @@ export class RoomManager {
       scores: [...g.scores] as [number, number],
       summary: summaryOverride ?? summarizeGame(room.gameType, g),
       finishedAt: this.now().toISOString(),
+      mode: room.ai ? 'ai' : 'pvp',
+      ...(room.ai ? { difficulty: room.ai.difficulty } : {}),
+      durationMs: room.matchStartedAt ? this.now().getTime() - room.matchStartedAt.getTime() : undefined,
     };
     room.history.push(record);
     if (room.history.length > HISTORY_LIMIT) room.history.splice(0, room.history.length - HISTORY_LIMIT);
