@@ -6,7 +6,7 @@ services:
     name: duoplay
     runtime: node
     plan: free # change to "starter" or higher to avoid cold starts
-    region: oregon
+    region: singapore
     buildCommand: npm ci --include=dev && npm run build
     # Migrations run on every start (free plans have no pre-deploy command).
     startCommand: npm run start:render
@@ -31,7 +31,7 @@ services:
 databases:
   - name: duoplay-db
     plan: free # free Render Postgres databases expire after 30 days – use "basic-256mb" or higher for long-term use
-    region: oregon
+    region: singapore
     databaseName: duoplay
     user: duoplay
     ipAllowList: [] # only reachable from your Render services
