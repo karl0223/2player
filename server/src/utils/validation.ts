@@ -38,6 +38,10 @@ export const schemas = {
     })
     .strict(),
   difficulty: z.object({ roomCode: roomCodeSchema, difficulty: z.enum(AI_DIFFICULTIES) }).strict(),
+  presenceHello: z.object({ clientId: z.string().uuid('Invalid client id.') }).strict(),
+  presenceHeartbeat: z.object({ game: gameTypeSchema.nullable() }).strict(),
+  findMatch: z.object({ gameType: gameTypeSchema, name: nameSchema }).strict(),
+  empty: z.object({}).strict(),
   joinRoom: z.object({ roomCode: roomCodeSchema, name: nameSchema.optional(), token: tokenSchema.optional() }).strict(),
   ready: z.object({ roomCode: roomCodeSchema, ready: z.boolean() }).strict(),
   move: z

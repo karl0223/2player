@@ -22,6 +22,10 @@ export function snapshotRoom(room: RoomRecord): RoomRecord {
     history: room.history.map((h) => ({ ...h })),
     chat: room.chat.map((m) => ({ ...m })),
     ai: room.ai ? { ...room.ai } : null,
+    matchmade: room.matchmade,
+    matchPending: room.matchPending,
+    startsAt: room.startsAt ?? null,
+    readyBy: room.readyBy ?? null,
     aiThinking: false,
     aiMemory: undefined,
   };

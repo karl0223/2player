@@ -13,6 +13,7 @@ interface PersistedGame {
   startedAt: string | null;
   chat?: ChatMessage[];
   ai?: RoomRecord['ai'];
+  matchmade?: boolean;
 }
 
 /** PostgreSQL persistence through Prisma. */
@@ -79,6 +80,7 @@ export class PrismaStore implements RoomStore {
         history,
         chat: persisted?.chat ?? [],
         ai: persisted?.ai ?? null,
+        matchmade: persisted?.matchmade ?? false,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
         expiresAt: row.expiresAt,
@@ -89,7 +91,7 @@ export class PrismaStore implements RoomStore {
   async saveRoom(room: RoomRecord): Promise<void> {
     const game: PersistedGame | null =
       room.game || room.chat.length || room.ai
-        ? { state: room.game, startedAt: room.matchStartedAt?.toISOString() ?? null, chat: room.chat, ai: room.ai }
+        ? { state: room.game, startedAt: room.matchStartedAt?.toISOString() ?? null, chat: room.chat, ai: room.ai, matchmade: room.matchmade }
         : null;
     const data = {
       roomCode: room.code,

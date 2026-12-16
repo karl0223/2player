@@ -23,7 +23,14 @@ export async function createServer(config: Config, store: RoomStore) {
     connectionStateRecovery: { maxDisconnectionDuration: 2 * 60_000, skipMiddlewares: true },
   });
 
-  const sockets = registerSocketHandlers(io, rooms, { roomCreateLimit: config.roomCreateLimit });
+  const sockets = registerSocketHandlers(io, rooms, {
+    roomCreateLimit: config.roomCreateLimit,
+    matchmakingTimeoutMs: config.matchmakingTimeoutMs,
+    matchReadyMs: config.matchReadyMs,
+    matchDisconnectGraceMs: config.matchDisconnectGraceMs,
+    presenceTtlMs: config.presenceTtlMs,
+    presenceBroadcastMs: config.presenceBroadcastMs,
+  });
 
   const cleanupTimer = setInterval(async () => {
     const closed = await rooms.cleanupExpired();

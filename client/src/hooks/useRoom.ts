@@ -279,6 +279,11 @@ export function useRoom(code: string) {
       await run('leave_room', { roomCode: code });
       clearSession(code);
     },
+    /** Random matchmaking: turn down a match before it starts. */
+    decline: async () => {
+      await run('decline_match', { roomCode: code });
+      clearSession(code);
+    },
   };
 
   return { phase, info, snapshot, closedReason, errorText, join, actions };

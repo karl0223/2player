@@ -10,6 +10,7 @@ import { useSound } from '../contexts/SoundContext';
 import { useToast } from '../contexts/ToastContext';
 import { cn } from '../utils/cn';
 import { parseRoomInput } from '../utils/room';
+import { GameOnline } from '../components/OnlineCount';
 import { PageShell } from './PageShell';
 
 /**
@@ -89,6 +90,7 @@ export default function HomePage() {
                           </span>
                         )}
                       </p>
+                      <GameOnline game={g.type} className="mt-1" />
                     </div>
                   </div>
                   <p className="mt-3 hidden flex-1 text-sm leading-relaxed text-slate-400 sm:block">{g.description}</p>

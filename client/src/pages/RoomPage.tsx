@@ -3,7 +3,9 @@ import { useParams } from 'react-router';
 import { Button } from '../components/Button';
 import { FullPageSpinner } from '../components/Spinner';
 import { StatusScreen } from '../components/StatusScreen';
+import { useViewingGame } from '../contexts/PresenceContext';
 import { useRoom } from '../hooks/useRoom';
+import { MatchFoundScreen } from './room/MatchFoundScreen';
 import { GameScreen } from './room/GameScreen';
 import { NameEntry } from './room/NameEntry';
 import { WaitingRoom } from './room/WaitingRoom';
@@ -14,8 +16,11 @@ export default function RoomPage() {
   const code = rawCode.toUpperCase();
   const room = useRoom(code);
   const { phase, snapshot } = room;
+  // Players in a room count as online for that game, even with the tab in the background.
+  useViewingGame(phase === 'in-room' ? snapshot?.gameType : null, true);
 
   if (phase === 'in-room' && snapshot) {
+    if (snapshot.matchmade && snapshot.status === 'waiting' && snapshot.readyInMs !== null) return <MatchFoundScreen snapshot={snapshot} actions={room.actions} />;
     if (snapshot.status === 'waiting' || !snapshot.game) return <WaitingRoom snapshot={snapshot} actions={room.actions} />;
     return <GameScreen snapshot={snapshot} actions={room.actions} />;
   }

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Logo } from '../components/Logo';
+import { GlobalOnline } from '../components/OnlineCount';
 import { SoundToggle } from '../components/SoundToggle';
 
 export function PageShell({ children, right }: { children: ReactNode; right?: ReactNode }) {
@@ -8,6 +9,7 @@ export function PageShell({ children, right }: { children: ReactNode; right?: Re
       <header className="mx-auto flex w-full max-w-6xl items-center justify-between gap-3 px-4 pt-[max(1rem,env(safe-area-inset-top))] sm:px-6 sm:pt-6">
         <Logo />
         <div className="flex items-center gap-2">
+          <GlobalOnline />
           {right}
           <SoundToggle />
         </div>

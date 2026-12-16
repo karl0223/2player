@@ -7,7 +7,9 @@ import type {
   RoomError as RoomErrorPayload,
   ServerToClientEvents,
 } from '../../../shared/types';
+import { Matchmaker, type Ticket } from '../matchmaking/Matchmaker';
 import { KeyedWindowLimiter, TokenBucket } from '../middleware/rateLimit';
+import { PresenceError, PresenceTracker } from '../presence/PresenceTracker';
 import { BotRunner } from '../rooms/BotRunner';
 import { RoomError, type RoomManager } from '../rooms/RoomManager';
 import type { RoomRecord } from '../rooms/types';
@@ -33,6 +35,11 @@ const errorPayload = (err: unknown): RoomErrorPayload => {
 
 export interface SocketOptions {
   roomCreateLimit: number;
+  matchmakingTimeoutMs?: number;
+  matchReadyMs?: number;
+  matchDisconnectGraceMs?: number;
+  presenceTtlMs?: number;
+  presenceBroadcastMs?: number;
 }
 
 export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketOptions) {
@@ -98,6 +105,222 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
     }
   };
 
+  /* ------------------------------ Seat binding ------------------------------ */
+
+  /** Attach a socket to a seat (leaving any previous room). */
+  const bindSocket = (s: AppSocket, room: RoomRecord, index: PlayerIndex) => {
+    if (s.data.roomCode && s.data.roomCode !== room.code) detachSocket(s);
+    s.data.roomCode = room.code;
+    s.data.playerIndex = index;
+    void s.join(room.code);
+    return rooms.setConnection(room, index, s.id, true);
+  };
+
+  const detachSocket = (s: AppSocket) => {
+    const code = s.data.roomCode;
+    const index = s.data.playerIndex;
+    s.data.roomCode = undefined;
+    s.data.playerIndex = undefined;
+    if (!code || index === undefined) return;
+    void s.leave(code);
+    const room = rooms.get(code);
+    if (!room) return;
+    const { changed } = rooms.setConnection(room, index, s.id, false);
+    const player = room.players[index];
+    if (changed && player) {
+      emitPlayerEvent(room, 'player_disconnected', index, player.name);
+      if (room.matchPending && !player.connected) watchPendingDisconnect(room, index);
+    }
+  };
+
+  const socketById = (id: string) => io.sockets.sockets.get(id) as AppSocket | undefined;
+
+  /* -------------------------------- Presence -------------------------------- */
+
+  const presence = new PresenceTracker({ ttlMs: opts.presenceTtlMs });
+  const matchmaker = new Matchmaker(opts.matchmakingTimeoutMs ?? 5 * 60_000);
+  const readyMs = opts.matchReadyMs ?? 30_000;
+  const graceMs = opts.matchDisconnectGraceMs ?? 8_000;
+  const findLimiter = new KeyedWindowLimiter(120, 10 * 60_000);
+
+  const currentCounts = () => ({ ...presence.counts(), searching: matchmaker.counts() });
+  let lastCounts = '';
+  const broadcastCounts = (force = false) => {
+    const counts = currentCounts();
+    const key = JSON.stringify(counts);
+    if (!force && key === lastCounts) return;
+    lastCounts = key;
+    io.emit('presence_counts', counts);
+  };
+  const presenceTimer = setInterval(() => {
+    presence.sweep();
+    for (const t of matchmaker.expire()) socketById(t.socketId)?.emit('matchmaking_timeout', { gameType: t.gameType });
+    broadcastCounts();
+  }, opts.presenceBroadcastMs ?? 1000);
+  presenceTimer.unref();
+
+  /* ------------------------------- Matchmaking ------------------------------ */
+
+  interface Pending {
+    tickets: [Ticket, Ticket];
+    readyTimer: NodeJS.Timeout;
+    countdownTimer?: NodeJS.Timeout;
+    graceTimers: Partial<Record<PlayerIndex, NodeJS.Timeout>>;
+  }
+  const pending = new Map<string, Pending>();
+
+  const clearPending = (code: string) => {
+    const p = pending.get(code);
+    if (!p) return null;
+    clearTimeout(p.readyTimer);
+    if (p.countdownTimer) clearTimeout(p.countdownTimer);
+    Object.values(p.graceTimers).forEach((t) => t && clearTimeout(t));
+    pending.delete(code);
+    return p;
+  };
+
+  /** Is this browser already in a live match (or a match about to start) – in any tab? */
+  const activeMatchOf = (clientId: string): RoomRecord | null => {
+    for (const id of presence.socketsOf(clientId)) {
+      const code = socketById(id)?.data.roomCode;
+      const room = code ? rooms.get(code) : undefined;
+      if (room && (room.status === 'playing' || room.matchPending)) return room;
+    }
+    return null;
+  };
+
+  /** Pair two tickets: create the room, seat both sockets and tell both players. */
+  const createMatch = (a: Ticket, b: Ticket) => {
+    const sa = socketById(a.socketId);
+    const sb = socketById(b.socketId);
+    if (!sa?.connected || !sb?.connected) {
+      // One side vanished in the same instant – the other keeps searching.
+      for (const [t, s] of [[a, sa], [b, sb]] as const) if (s?.connected) enqueueTicket(t);
+      return;
+    }
+    const { room, tokens } = rooms.createMatchedRoom(a.gameType, { name: a.name }, { name: b.name }, readyMs);
+    bindSocket(sa, room, 0);
+    bindSocket(sb, room, 1);
+    const readyTimer = setTimeout(() => cancelPending(room.code, 'notReady'), readyMs);
+    readyTimer.unref?.();
+    pending.set(room.code, { tickets: [a, b], readyTimer, graceTimers: {} });
+    logger.info('Match made', { code: room.code, game: room.gameType });
+    ([[sa, 0, b.name], [sb, 1, a.name]] as const).forEach(([s, index, opponent]) => {
+      s.emit('match_found', {
+        gameType: room.gameType,
+        opponent,
+        session: { roomCode: room.code, token: tokens[index], playerIndex: index },
+        snapshot: rooms.snapshot(room, index),
+      });
+    });
+    broadcastCounts();
+  };
+
+  /** Queue a ticket; matches immediately if someone compatible is waiting. */
+  const enqueueTicket = (t: Omit<Ticket, 'expiresAt' | 'joinedAt'> & { joinedAt?: number }) => {
+    const { ticket, opponent } = matchmaker.enqueue(t);
+    if (opponent) createMatch(opponent, ticket);
+    else broadcastCounts();
+    return ticket;
+  };
+
+  /**
+   * A found match fell through before starting. Players who did nothing wrong (still connected,
+   * didn't decline, were ready in time) go straight back into the queue with their original place.
+   */
+  const cancelPending = (code: string, why: 'declined' | 'disconnected' | 'notReady', culprit?: PlayerIndex) => {
+    const room = rooms.get(code);
+    // Ready window ended while the countdown is already running: let the countdown decide.
+    if (why === 'notReady' && room?.startsAt) {
+      const p = pending.get(code);
+      if (p) {
+        p.readyTimer = setTimeout(() => cancelPending(code, 'notReady'), 5_000);
+        p.readyTimer.unref?.();
+      }
+      return;
+    }
+    const p = clearPending(code);
+    if (!p || !room || !room.matchPending) return;
+    const reasons = {
+      declined: 'Your opponent declined the match.',
+      disconnected: 'Your opponent disconnected.',
+      notReady: 'Your opponent didn’t get ready in time.',
+    };
+    for (const index of [0, 1] as PlayerIndex[]) {
+      const player = room.players[index];
+      const socketIds = [...(player?.socketIds ?? [])];
+      // Unseat every socket of this player from the dead room.
+      for (const id of socketIds) {
+        const s = socketById(id);
+        if (s) {
+          s.data.roomCode = undefined;
+          s.data.playerIndex = undefined;
+          void s.leave(code);
+        }
+      }
+      const blameless = index !== culprit && !!player?.connected && (why !== 'notReady' || player.ready);
+      if (!blameless || !socketIds.length) continue;
+      const ticket = p.tickets[index];
+      const s = socketById(socketIds.includes(ticket.socketId) ? ticket.socketId : socketIds[0]);
+      if (!s) continue;
+      let requeued = false;
+      try {
+        if (!matchmaker.isSearching(ticket.clientId)) {
+          s.emit('match_cancelled', { gameType: room.gameType, reason: reasons[why], requeued: true });
+          requeued = true;
+          enqueueTicket({ ...ticket, socketId: s.id, joinedAt: ticket.joinedAt });
+        }
+      } catch {
+        if (!requeued) s.emit('match_cancelled', { gameType: room.gameType, reason: reasons[why], requeued: false });
+      }
+    }
+    // A player who timed out on the Ready button is told, but not re-queued.
+    if (why === 'notReady') {
+      for (const player of room.players) {
+        if (!player || player.ready || !player.connected) continue;
+        for (const id of player.socketIds) {
+          socketById(id)?.emit('match_cancelled', { gameType: room.gameType, reason: 'You didn’t get ready in time.', requeued: false });
+        }
+      }
+    }
+    room.players.forEach((pl) => pl?.socketIds.clear());
+    rooms.close(room);
+    broadcastCounts();
+  };
+
+  /** Matchmade rooms: when both are connected and ready, count down and start the match. */
+  const scheduleCountdown = (room: RoomRecord) => {
+    const p = pending.get(room.code);
+    if (!p) return;
+    if (p.countdownTimer) clearTimeout(p.countdownTimer);
+    p.countdownTimer = undefined;
+    if (!rooms.armCountdown(room) || !room.startsAt) return;
+    p.countdownTimer = setTimeout(() => {
+      const r = rooms.get(room.code);
+      if (!r) return;
+      if (rooms.beginPendingMatch(r)) {
+        clearPending(r.code);
+        emitToRoom(r, 'game_started');
+        broadcastCounts();
+      } else emitToRoom(r, 'room_updated');
+    }, Math.max(0, room.startsAt.getTime() - Date.now()));
+    p.countdownTimer.unref?.();
+  };
+
+  /** A matched player dropped before the start: give them a few seconds to come back. */
+  function watchPendingDisconnect(room: RoomRecord, index: PlayerIndex) {
+    const p = pending.get(room.code);
+    if (!p || p.graceTimers[index]) return;
+    emitToRoom(room, 'room_updated');
+    const t = setTimeout(() => {
+      p.graceTimers[index] = undefined;
+      const r = rooms.get(room.code);
+      if (r?.matchPending && !r.players[index]?.connected) cancelPending(room.code, 'disconnected', index);
+    }, graceMs);
+    t.unref?.();
+    p.graceTimers[index] = t;
+  }
+
   const bots = new BotRunner(rooms, {
     moved: afterAnyMove,
     thinking: (room) => emitToRoom(room, 'room_updated'),
@@ -155,27 +378,66 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
     };
 
     const bind = (room: RoomRecord, index: PlayerIndex) => {
-      // Leave any previous room first.
-      if (socket.data.roomCode && socket.data.roomCode !== room.code) detach();
-      socket.data.roomCode = room.code;
-      socket.data.playerIndex = index;
-      void socket.join(room.code);
-      return rooms.setConnection(room, index, socket.id, true);
+      const res = bindSocket(socket, room, index);
+      // A matched player came back within the grace period.
+      const p = pending.get(room.code);
+      if (p?.graceTimers[index]) {
+        clearTimeout(p.graceTimers[index]);
+        p.graceTimers[index] = undefined;
+      }
+      if (p) scheduleCountdown(room);
+      return res;
     };
+    const detach = () => detachSocket(socket);
 
-    const detach = () => {
-      const code = socket.data.roomCode;
-      const index = socket.data.playerIndex;
-      socket.data.roomCode = undefined;
-      socket.data.playerIndex = undefined;
-      if (!code || index === undefined) return;
-      void socket.leave(code);
-      const room = rooms.get(code);
-      if (!room) return;
-      const { changed } = rooms.setConnection(room, index, socket.id, false);
-      const player = room.players[index];
-      if (changed && player) emitPlayerEvent(room, 'player_disconnected', index, player.name);
-    };
+    /* ----------------------------- Presence ----------------------------- */
+
+    on('presence_hello', schemas.presenceHello, ({ clientId }) => {
+      try {
+        presence.hello(socket.id, clientId, socket.data.ip);
+      } catch (err) {
+        if (err instanceof PresenceError) throw new RoomError('RATE_LIMITED', err.message);
+        throw err;
+      }
+      broadcastCounts();
+      return currentCounts();
+    });
+
+    // Heartbeats are tiny and periodic: own bucket, no ack.
+    const beatBucket = new TokenBucket(10, 1);
+    socket.on('presence_heartbeat', (payload: unknown) => {
+      if (!beatBucket.take()) return;
+      const parsed = schemas.presenceHeartbeat.safeParse(payload);
+      if (parsed.success) presence.beat(socket.id, parsed.data.game);
+    });
+
+    /* --------------------------- Matchmaking ---------------------------- */
+
+    on('find_match', schemas.findMatch, ({ gameType, name }) => {
+      const clientId = presence.clientOf(socket.id);
+      if (!clientId) throw new RoomError('UNAUTHORIZED', 'Still connecting – try again in a moment.');
+      if (!findLimiter.allow(socket.data.ip)) throw new RoomError('RATE_LIMITED', 'Too many searches. Try again in a few minutes.');
+      const busy = activeMatchOf(clientId);
+      if (busy) {
+        throw new RoomError('ALREADY_IN_MATCH', `You're already in a match (room ${busy.code}). Finish or leave it first.`);
+      }
+      // A finished game or a lobby on this tab is left behind when searching.
+      if (socket.data.roomCode) detach();
+      presence.beat(socket.id, gameType);
+      const ticket = enqueueTicket({ clientId, socketId: socket.id, name, gameType });
+      return { queued: true as const, since: new Date(ticket.joinedAt).toISOString(), timeoutAt: new Date(ticket.expiresAt).toISOString() };
+    });
+
+    on('cancel_match', schemas.empty, () => {
+      const clientId = presence.clientOf(socket.id);
+      if (clientId && matchmaker.cancelClient(clientId)) broadcastCounts();
+    });
+
+    on('decline_match', schemas.roomOnly, ({ roomCode }) => {
+      const { room, index } = seat(roomCode);
+      if (!room.matchPending) throw new RoomError('GAME_NOT_ACTIVE', 'This match has already started.');
+      cancelPending(roomCode, 'declined', index);
+    });
 
     on('create_room', schemas.createRoom, (data) => {
       if (!createLimiter.allow(socket.data.ip)) {
@@ -212,6 +474,7 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
     on('player_ready', schemas.ready, ({ roomCode, ready }) => {
       const { room, index } = seat(roomCode);
       const { started } = rooms.setReady(room, index, ready);
+      scheduleCountdown(room);
       emitToRoom(room, started ? 'game_started' : 'room_updated');
     });
 
@@ -283,6 +546,8 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
 
     on('leave_room', schemas.roomOnly, ({ roomCode }) => {
       const { room, index } = seat(roomCode);
+      // Leaving the Match Found screen is the same as declining.
+      if (room.matchPending) return void cancelPending(roomCode, 'declined', index);
       const name = room.players[index]!.name;
       // Detach this socket's binding before the seat disappears.
       room.players[index]!.socketIds.delete(socket.id);
@@ -310,7 +575,11 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
       }
     });
 
-    socket.on('disconnect', () => detach());
+    socket.on('disconnect', () => {
+      if (matchmaker.cancelSocket(socket.id)) broadcastCounts();
+      presence.remove(socket.id);
+      detach();
+    });
   });
 
   /* ---------------------------- Real-time loop ---------------------------- */
@@ -344,6 +613,8 @@ export function registerSocketHandlers(io: IO, rooms: RoomManager, opts: SocketO
   return {
     stop: () => {
       clearInterval(loop);
+      clearInterval(presenceTimer);
+      for (const code of [...pending.keys()]) clearPending(code);
       bots.stop();
     },
     /** Notify sockets in rooms that expired. */

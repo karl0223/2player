@@ -145,6 +145,15 @@ export interface RoomSnapshot {
   ai: AiInfo | null;
   /** When the current match started (ISO), for durations. */
   matchStartedAt: string | null;
+  /** Room created by random matchmaking. */
+  matchmade: boolean;
+  /** Matchmade rooms: both players are ready and the match starts at this time. */
+  startsAt: string | null;
+  /** Matchmade rooms: players must ready up before this time or the match is cancelled. */
+  readyBy: string | null;
+  /** Same as startsAt/readyBy but relative to when this snapshot was sent – immune to device clock skew. */
+  startsInMs: number | null;
+  readyInMs: number | null;
   expiresAt: string;
 }
 
@@ -171,6 +180,8 @@ export type RoomErrorCode =
   | 'GAME_NOT_ACTIVE'
   | 'RATE_LIMITED'
   | 'UNAUTHORIZED'
+  | 'ALREADY_SEARCHING'
+  | 'ALREADY_IN_MATCH'
   | 'SERVER_ERROR';
 
 export interface RoomError {
@@ -209,6 +220,32 @@ export interface ClientToServerEvents {
   send_chat: (payload: { roomCode: string; text: string }, ack?: Ack<ChatMessage>) => void;
   /** Continuous controls for real-time games (fire-and-forget). */
   game_input: (payload: { roomCode: string; input: unknown }) => void;
+  /** Identify this browser (one id per browser, shared by its tabs) for presence counting. */
+  presence_hello: (payload: { clientId: string }, ack?: Ack<PresenceCounts>) => void;
+  /** Keep-alive plus the game this tab is currently viewing or playing (null = none). */
+  presence_heartbeat: (payload: { game: GameType | null }) => void;
+  /** Join the random-matchmaking queue for one game. */
+  find_match: (payload: { gameType: GameType; name: string }, ack: Ack<{ queued: true; since: string; timeoutAt: string }>) => void;
+  cancel_match: (payload: Record<string, never>, ack?: Ack<null>) => void;
+  /** Turn down a match that was found but hasn't started yet. */
+  decline_match: (payload: { roomCode: string }, ack?: Ack<null>) => void;
+}
+
+/** Live counts from real socket presence. */
+export interface PresenceCounts {
+  /** Unique active browsers on the whole site. */
+  online: number;
+  /** Unique active browsers viewing or playing each game. */
+  games: Partial<Record<GameType, number>>;
+  /** Players in each game's matchmaking queue. */
+  searching: Partial<Record<GameType, number>>;
+}
+
+export interface MatchFoundPayload {
+  gameType: GameType;
+  opponent: string;
+  session: SessionInfo;
+  snapshot: RoomSnapshot;
 }
 
 export interface ServerToClientEvents {
@@ -228,4 +265,10 @@ export interface ServerToClientEvents {
   game_tick: (payload: { code: string; matchNumber: number; game: unknown }) => void;
   chat_message: (message: ChatMessage) => void;
   room_error: (error: RoomError) => void;
+  presence_counts: (counts: PresenceCounts) => void;
+  match_found: (payload: MatchFoundPayload) => void;
+  /** The search ended without an opponent (timeout). */
+  matchmaking_timeout: (payload: { gameType: GameType }) => void;
+  /** A found match fell through before starting; `requeued` = you're searching again. */
+  match_cancelled: (payload: { gameType: GameType; reason: string; requeued: boolean }) => void;
 }

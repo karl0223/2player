@@ -44,6 +44,16 @@ export const config = {
   clientDist: path.resolve(process.cwd(), env.CLIENT_DIST ?? 'dist/client'),
   /** Max rooms a single IP may create per 10 minutes. */
   roomCreateLimit: Number(env.ROOM_CREATE_LIMIT ?? 30),
+  /** How long a random-matchmaking search lasts before giving up. */
+  matchmakingTimeoutMs: Number(env.MATCHMAKING_TIMEOUT_MINUTES ?? 5) * 60 * 1000,
+  /** Time matched players have to press Ready on the Match Found screen. */
+  matchReadyMs: Number(env.MATCH_READY_SECONDS ?? 30) * 1000,
+  /** A matched player who disconnects before the match starts gets this long to come back. */
+  matchDisconnectGraceMs: Number(env.MATCH_DISCONNECT_GRACE_SECONDS ?? 8) * 1000,
+  /** A browser without a heartbeat for this long stops counting as online. */
+  presenceTtlMs: Number(env.PRESENCE_TTL_SECONDS ?? 75) * 1000,
+  /** How often live counts are pushed (only when they changed). */
+  presenceBroadcastMs: Number(env.PRESENCE_BROADCAST_MS ?? 1000),
 };
 
 export type Config = typeof config;

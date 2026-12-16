@@ -29,6 +29,14 @@ export interface RoomRecord {
   chat: ChatMessage[];
   /** Single-player rooms: the computer opponent in seat `seat`. */
   ai: { difficulty: AiDifficulty; seat: PlayerIndex } | null;
+  /** Created by random matchmaking. */
+  matchmade?: boolean;
+  /** Transient: matchmade room whose first match hasn't started (Match Found screen). */
+  matchPending?: boolean;
+  /** Transient: both matched players are ready; the match starts at this time. */
+  startsAt?: Date | null;
+  /** Transient: matched players must ready up before this time. */
+  readyBy?: Date | null;
   /** Transient (not persisted): the AI has an action queued. */
   aiThinking?: boolean;
   /** Transient AI scratch memory for the current match. */

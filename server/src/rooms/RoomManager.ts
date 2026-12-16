@@ -19,6 +19,9 @@ import { logger } from '../utils/logger';
 import { normalizeOptions } from '../utils/validation';
 import type { PlayerRecord, RoomRecord } from './types';
 
+/** Countdown between both matched players readying up and the first match starting. */
+export const MATCH_COUNTDOWN_MS = 3000;
+
 export const botName = (d: AiDifficulty) => `AI · ${d[0].toUpperCase()}${d.slice(1)}`;
 
 export class RoomError extends Error {
@@ -77,6 +80,10 @@ export class RoomManager {
     for (const room of rooms) {
       if (room.ai && room.players[room.ai.seat]) room.players[room.ai.seat]!.connected = true;
       room.aiMemory = {};
+      // Timers don't survive a restart: a matched room that hadn't started becomes a normal lobby.
+      room.matchPending = false;
+      room.startsAt = null;
+      room.readyBy = null;
       this.rooms.set(room.code, room);
     }
     if (rooms.length) logger.info('Restored active rooms from storage', { count: rooms.length });
@@ -140,6 +147,11 @@ export class RoomManager {
       chat: room.chat.slice(-CHAT_HISTORY_LIMIT),
       ai: room.ai ? { ...room.ai, thinking: !!room.aiThinking } : null,
       matchStartedAt: room.matchStartedAt?.toISOString() ?? null,
+      matchmade: !!room.matchmade,
+      startsAt: room.matchPending && room.startsAt ? room.startsAt.toISOString() : null,
+      readyBy: room.matchPending && room.readyBy ? room.readyBy.toISOString() : null,
+      startsInMs: room.matchPending && room.startsAt ? Math.max(0, room.startsAt.getTime() - this.now().getTime()) : null,
+      readyInMs: room.matchPending && room.readyBy ? Math.max(0, room.readyBy.getTime() - this.now().getTime()) : null,
       expiresAt: room.expiresAt.toISOString(),
     };
   }
@@ -213,6 +225,48 @@ export class RoomManager {
     return { room, index: 1 as PlayerIndex, token, reconnected: false };
   }
 
+  /**
+   * Random matchmaking: a room for two strangers. Nobody is ready yet – both confirm on the
+   * Match Found screen, then a short countdown starts the match.
+   */
+  createMatchedRoom(gameType: GameType, a: { name: string }, b: { name: string }, readyWindowMs: number) {
+    const host = this.createRoom({ name: a.name, gameType });
+    const guest = this.join(host.room.code, { name: b.name });
+    const room = host.room;
+    room.players[1]!.ready = false;
+    room.matchmade = true;
+    room.matchPending = true;
+    room.startsAt = null;
+    room.readyBy = new Date(this.now().getTime() + readyWindowMs);
+    this.touch(room);
+    return { room, tokens: [host.token, guest.token] as [string, string] };
+  }
+
+  /** Matchmade rooms: (re)start the countdown when both players are connected and ready. */
+  armCountdown(room: RoomRecord): boolean {
+    if (!room.matchPending) return false;
+    const [a, b] = room.players;
+    const both = !!(a?.ready && b?.ready && a.connected && b.connected);
+    if (!both) room.startsAt = null;
+    else if (!room.startsAt) room.startsAt = new Date(this.now().getTime() + MATCH_COUNTDOWN_MS);
+    return both;
+  }
+
+  /** Matchmade rooms: start the first match once the countdown ends, if both are still connected and ready. */
+  beginPendingMatch(room: RoomRecord): boolean {
+    const [a, b] = room.players;
+    if (!room.matchPending || room.status !== 'waiting' || !room.startsAt) return false;
+    if (!a?.ready || !b?.ready || !a.connected || !b.connected) {
+      room.startsAt = null;
+      return false;
+    }
+    room.matchPending = false;
+    room.startsAt = null;
+    room.readyBy = null;
+    this.startMatch(room);
+    return true;
+  }
+
   setConnection(room: RoomRecord, index: PlayerIndex, socketId: string, connected: boolean) {
     const player = room.players[index];
     if (!player || room.ai?.seat === index) return { changed: false };
@@ -220,6 +274,8 @@ export class RoomManager {
     if (connected) player.socketIds.add(socketId);
     else player.socketIds.delete(socketId);
     player.connected = player.socketIds.size > 0;
+    // A matched player dropped during the countdown – hold the start.
+    if (!player.connected && room.matchPending) room.startsAt = null;
     const changed = before !== player.connected;
     if (changed) this.touch(room);
     return { changed };
@@ -230,7 +286,8 @@ export class RoomManager {
     if (room.status === 'playing') throw new RoomError('GAME_NOT_ACTIVE', 'A match is already in progress.');
     player.ready = ready;
     this.touch(room);
-    return { started: this.maybeStart(room) };
+    if (room.matchPending) return { started: false, countdown: this.armCountdown(room) };
+    return { started: this.maybeStart(room), countdown: false };
   }
 
   rename(room: RoomRecord, index: PlayerIndex, name: string) {

@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Bot, CircleHelp, Clock, Radio, Trophy, Users } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Bot, CircleHelp, Clock, Radio, Shuffle, Trophy, Users } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { GAME_META, PLAYER_NAME_MAX, TUTORIALS } from '@shared/constants';
@@ -6,6 +6,9 @@ import { AI_DIFFICULTIES, GAME_TYPES, type AiDifficulty, type GameMode, type Gam
 import { Button } from '../components/Button';
 import { GameIcon } from '../components/GameIcon';
 import { GameOptionsPicker } from '../components/GameOptionsPicker';
+import { GameOnline } from '../components/OnlineCount';
+import { useMatchmaking } from '../contexts/MatchmakingContext';
+import { usePresence, useViewingGame } from '../contexts/PresenceContext';
 import { TutorialModal } from '../components/TutorialModal';
 import { useSocket } from '../contexts/SocketContext';
 import { useSound } from '../contexts/SoundContext';
@@ -36,6 +39,11 @@ export default function ModePage() {
 function ModeScreen({ game }: { game: GameType }) {
   const meta = GAME_META[game];
   const { socket, connected } = useSocket();
+  const { counts, ready: presenceReady } = usePresence();
+  const matchmaking = useMatchmaking();
+  const [finding, setFinding] = useState(false);
+  useViewingGame(game);
+  const searchingNow = counts?.searching[game] ?? 0;
   const navigate = useNavigate();
   const toast = useToast();
   const { play } = useSound();
@@ -63,14 +71,29 @@ function ModeScreen({ game }: { game: GameType }) {
     setMode(m);
   };
 
-  const start = async () => {
+  const requireName = () => {
     const trimmed = name.trim();
     if (!trimmed) {
       setNameError(true);
       document.getElementById('player-name')?.focus();
       toast('Enter your name first.', 'error');
-      return;
     }
+    return trimmed;
+  };
+
+  /** Join the queue for this game – only real people searching for the same game are matched. */
+  const findRandom = async () => {
+    const trimmed = requireName();
+    if (!trimmed) return;
+    play('click');
+    setFinding(true);
+    await matchmaking.find(game, trimmed);
+    setFinding(false);
+  };
+
+  const start = async () => {
+    const trimmed = requireName();
+    if (!trimmed) return;
     if (!mode) return;
     setCreating(true);
     try {
@@ -115,6 +138,14 @@ function ModeScreen({ game }: { game: GameType }) {
             </div>
           </div>
           <p className="mt-3 text-sm leading-relaxed text-slate-300">{meta.description}</p>
+          <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <GameOnline game={game} long className="text-sm" />
+            {searchingNow > 0 && (
+              <span className="inline-flex items-center gap-1 text-sm font-medium text-violet-200">
+                <Shuffle className="size-3.5" /> {searchingNow} searching for a match
+              </span>
+            )}
+          </p>
           <button onClick={() => setTutorial(true)} className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-1.5 text-sm font-semibold text-violet-200 hover:bg-white/10 hover:text-white">
             <CircleHelp className="size-4" /> How to play
           </button>
@@ -140,8 +171,28 @@ function ModeScreen({ game }: { game: GameType }) {
           />
         </div>
 
+        {/* Random matchmaking */}
+        <button
+          type="button"
+          onClick={findRandom}
+          disabled={!connected || !presenceReady || finding}
+          className="group relative mt-5 flex w-full items-center gap-4 overflow-hidden rounded-3xl bg-gradient-to-r from-emerald-500 via-teal-500 to-sky-500 p-4 text-left text-white shadow-xl shadow-emerald-950/40 transition active:scale-[0.98] disabled:opacity-60 sm:p-5"
+        >
+          <span className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_85%_20%,rgba(255,255,255,0.25),transparent_55%)]" />
+          <span className="relative grid size-12 shrink-0 place-items-center rounded-2xl bg-white/20 sm:size-14">
+            <Shuffle className="size-6 transition group-hover:rotate-12 sm:size-7" />
+          </span>
+          <span className="relative min-w-0 flex-1">
+            <span className="block font-display text-lg font-bold uppercase leading-tight tracking-wide sm:text-xl">{finding ? 'Joining queue…' : 'Find a random player'}</span>
+            <span className="mt-0.5 block text-xs text-white/85 sm:text-sm">
+              {searchingNow > 0 ? `${searchingNow} ${searchingNow === 1 ? 'player is' : 'players are'} searching – jump in!` : `Get matched with a real person playing ${meta.name}`}
+            </span>
+          </span>
+          <ArrowRight className="relative size-5 shrink-0" />
+        </button>
+
         {/* Mode */}
-        <h2 className="mb-2 mt-6 font-display text-lg font-bold">Choose a mode</h2>
+        <h2 className="mb-2 mt-6 font-display text-lg font-bold">Or choose a mode</h2>
         <div className="grid grid-cols-2 gap-3" role="radiogroup" aria-label="Game mode">
           {(
             [

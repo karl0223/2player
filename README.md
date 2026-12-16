@@ -8,6 +8,8 @@ https://your-app.onrender.com/room/X7K92P
 
 - **40 multiplayer games in 5 categories**: Strategy & Board, Casual & Quick, Arcade & Action (real-time), Puzzle & Math, and Classic & Party. The home page groups the games by category and has category filters and search.
 - **Single-player vs AI in every game**: each game has its own computer opponent (minimax with alpha-beta, nim-sum, probability-density Battleship hunting, Knuth-style Mastermind, expectimax 2048, ball-trajectory prediction and more) with Easy, Medium and Hard levels. The AI plays fair: it sees exactly what a human in its seat would see and its moves go through the same server validation.
+- **Random matchmaking**: "Find a random player" on any game puts you in that game's queue and pairs you with the next real person searching for the same game. Both confirm on a Match Found screen, then a 3-second countdown starts the game. No bots, ever.
+- **Live player counts**: the header shows how many people are on the site right now, and every game card and mode screen shows how many are on that game, all from real server presence data.
 - **Step-by-step tutorials**: every game has a "How to play" walkthrough on its mode screen and inside the match.
 - **Real-time arcade games**: Pong, Air Hockey, Snake Duel, Tank Battle, Mini Battle Arena, Brick Breaker Duel and Mini Racing Duel are simulated on the server about 30 times a second. Players send only their controls (joystick, buttons, swipes or keyboard).
 - **Server-authoritative**: the server checks every move, controls the turns and decides the winner. Clients only send what they intend to do.
@@ -212,6 +214,10 @@ npm start          # serves everything on http://localhost:3000
 | `ROOM_TTL_HOURS` | `24` | A room expires after this many hours without activity |
 | `CLEANUP_INTERVAL_MINUTES` | `10` | How often expired rooms are removed |
 | `ROOM_CREATE_LIMIT` | `30` | Rooms one IP may create per 10 minutes |
+| `MATCHMAKING_TIMEOUT_MINUTES` | `5` | How long a random-match search runs before giving up |
+| `MATCH_READY_SECONDS` | `30` | Time matched players have to press Ready |
+| `MATCH_DISCONNECT_GRACE_SECONDS` | `8` | How long a matched player may be disconnected before the match is cancelled |
+| `PRESENCE_TTL_SECONDS` | `75` | A browser stops counting as online after this long without a heartbeat |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` or `silent` |
 
 ---
@@ -268,11 +274,32 @@ Choosing a game opens `/play/:gameType`, where the player picks **2 Players** or
 - **AIs** live in `shared/ai/games/*.ts` and implement `GameAI` (`delay`, `choose`, and optionally `observe`, `control`, `comment`). Search-based AIs run under a time budget (about 40, 120 and 450 ms for Easy, Medium and Hard) so they never block the event loop. In pure-luck games (Dots Race, War) and Truth or Dare, the level makes no difference, and the mode screen says so.
 - **Results and stats:** match records carry `mode`, `difficulty` and `durationMs`. The results screen shows both scores, the winner, the level and the duration, with Play Again, Change Difficulty and Return to Game Menu. Each browser keeps its own AI win/loss/draw record per game and level (in `localStorage`), separate from the multiplayer history.
 
+### Live presence and random matchmaking
+
+Both run inside the existing Socket.IO server, so no extra service is needed.
+
+**Counting rules** (`server/src/presence/PresenceTracker.ts`):
+- **What counts as a player:** one *player* is one browser. Each browser keeps an anonymous random id in `localStorage`, and all its tabs share it, so five tabs still count once. Guests need nothing more. If accounts are added later, the account id can replace the browser id.
+- **Who is online:** a browser is online while at least one of its tabs is connected **and** has sent a heartbeat (every 20 s) within the last 75 s. Closing a tab removes it immediately. A sleeping laptop or frozen phone tab drops out when its heartbeats stop.
+- **Background tabs:** a tab that is only browsing stops sending heartbeats while hidden. Tabs that are searching for a match or seated in a room keep counting.
+- **Per-game counts:** each game counts the unique browsers that are viewing its mode screen or playing it. A browser counts once per game.
+- **Anti-inflation:** sockets that never identify themselves aren't counted, and one IP address can add at most 12 browsers, so scripted ids can't inflate the numbers.
+- **Updates:** counts are pushed to everyone at most once per second, and only when they change.
+
+**Matchmaking rules** (`server/src/matchmaking/Matchmaker.ts` and `server/src/socket/index.ts`):
+- **Queues:** there is one first-come-first-served queue per game, and players are only ever matched within the same game.
+- **One search per browser:** each browser can have one search at a time, even across tabs, and is never matched with itself. A player who is already in a live match, or on a Match Found screen, can't search.
+- **No duplicate matches:** queue operations are synchronous on Node's single thread, so a ticket is removed in the same step that pairs it, even when requests arrive at the same moment.
+- **Leaving the queue:** cancelling or closing the tab removes a search immediately. A search expires after `MATCHMAKING_TIMEOUT_MINUTES` (default 5).
+- **Match Found:** the server creates a private room and seats both players. Each has `MATCH_READY_SECONDS` (default 30) to press Ready, and then a 3 s countdown starts the game. Countdown times are sent as "milliseconds remaining", so phones with a wrong clock still show the right number.
+- **If it falls through:** if someone declines, doesn't ready up in time, or disconnects for more than `MATCH_DISCONNECT_GRACE_SECONDS` (default 8), the other player goes straight back into the queue with their original place.
+- **Single server:** like rooms, presence and queues live in the server's memory, which suits a single Render instance. Running several instances would need a shared store such as Redis.
+
 ### Socket events
 
 | Client → server | Server → client |
 |-----------------|-----------------|
-| `create_room` (with `mode` and `difficulty`), `join_room`, `player_ready`, `make_move`, `game_input`, `restart_game`, `change_game`, `set_ai_difficulty`, `rename`, `send_chat`, `leave_room`, `request_game_state` | `room_created`, `room_joined`, `room_updated`, `player_connected`, `player_disconnected`, `player_left`, `game_started`, `game_updated`, `turn_changed`, `game_finished`, `game_tick`, `game_restarted`, `chat_message`, `room_closed`, `room_error` |
+| `create_room` (with `mode` and `difficulty`), `presence_hello`, `presence_heartbeat`, `find_match`, `cancel_match`, `decline_match`, `join_room`, `player_ready`, `make_move`, `game_input`, `restart_game`, `change_game`, `set_ai_difficulty`, `rename`, `send_chat`, `leave_room`, `request_game_state` | `room_created`, `room_joined`, `room_updated`, `player_connected`, `player_disconnected`, `player_left`, `game_started`, `game_updated`, `turn_changed`, `game_finished`, `game_tick`, `game_restarted`, `chat_message`, `room_closed`, `room_error` |
 
 Every client event answers through an acknowledgement callback: `{ ok: true, data }` or `{ ok: false, error: { code, message } }`.
 
